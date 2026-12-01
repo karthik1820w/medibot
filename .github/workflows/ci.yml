@@ -1,0 +1,15 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: gitleaks/gitleaks-action@v2          # secret scanning
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+      - run: cd functions && npm ci && npm run audit && npm run test:unit
+      - run: npm i -g firebase-tools && cd functions && npm run test:emu   # rules + concurrency + escalation
+      - run: cd app && npm ci && npm audit --audit-level=high
