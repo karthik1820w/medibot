@@ -1,107 +1,90 @@
-# MeditBot: RFID ESP32 + patient/card management
+# MeditBot: patients, prescriptions, RFID cards and the RFID ESP32
 
-Scope: patients, RFID cards, and the RFID ESP32 only (no car-driving controls).
-Stack: React Native (React Native Firebase) app, Firebase Auth + Firestore + Cloud Functions, ESP32 (Arduino).
+Scope: patient/card management and the RFID ESP32 only (no car-driving controls).
+Stack: React Native app (React Native Firebase), Firebase Auth + Firestore + Cloud Functions, ESP32 (Arduino).
 
-## Architecture
-```
-App (Admin / User)  --callables (App Check + role claim + MFA)-->  Cloud Functions  -->  Firestore
-        ^                                                                 ^   |
-        +------------- Firestore listeners (read-only, role-scoped) ------+   |
-ESP32 --HTTPS/TLS + HMAC(ts, nonce, body)--> deviceIngest / devicePair -------+
-```
-* Clients can only READ Firestore. Every write is a Cloud Function that checks role, ownership, schema and version.
-* Patient condition and prescription fields are saved through `savePatient`; Firestore rules limit record reads to its owner or an authorized admin. Audit entries never include these health details.
-* Scan flow: User taps Scan -> `startScanSession` -> ESP32 posts UID -> session `uid_received` (UID received, NOT saved)
-  -> User confirms -> `confirmCardRegistration` runs an atomic transaction (UID = document ID) -> `confirmedByBackend`.
-
-## Data model (Firestore)
-| Collection | Key fields | Client access |
+## Who can do what
+| | User (care portal) | Admin (admin console) |
 |---|---|---|
-| users/{uid} | email, role(none/user/admin), status(pending/active/suspended/deleted), version | self or admin read |
-| patients/{id} | name, nameLower, condition?, prescription?, identifier?, notes?, ownerUserId, archived, version, createdBy/At, updatedBy/At | owner or admin read |
-| cardRegistrations/{NORMALIZED_UID} | patientId, ownerUserId, status(pending/active/inactive/rejected), version, audit fields, confirmedByBackend | owner or admin read |
-| scanSessions/{id} | patientId, deviceId, requestedBy, status(waiting/uid_received/confirmed/duplicate/failed), uid, expiresAt (TTL purge) | owner/admin read |
-| devices/{id} | name, status(active/revoked/rekey_required), keyVersion, assignedUserIds, lastSeenAt, fw, rssi (no secrets) | admin or assigned user read |
-| approvalRequests/{id} | type(register/reassign), uid, patientId, requestedBy, status, baseVersion | admin, or requester read |
-| auditLogs, securityAlerts | append-only, IDs/codes only (never names or notes) | admin read |
-| pairingCodes, deviceNonces, rateLimits | hashed / TTL, backend only | none |
+| Register a patient (name, **condition, prescription**, notes) | yes, for themselves only | yes, for anyone (can assign to a user) |
+| See patients | **only the ones they registered** | all, with the registering user |
+| Edit or archive a patient | no (asks via a service request) | yes (versioned; every old version is kept) |
+| Register an RFID card | requests it; **needs admin approval** | direct |
+| Service requests (refill, prescription change, device support, other) | create and watch status | approve / reject |
+| Approve / reject card registrations | no | yes |
+| Users, devices, alerts, audit log | no | yes |
 
-## Setup
-1. Create three Firebase projects (dev, staging, prod). `firebase use --add` for each.
-2. Enable Auth (email/password), **Identity Platform + TOTP MFA**, email-enumeration protection, password policy (min 12 chars).
-3. Enable **App Check** (Play Integrity / App Attest) and set *Enforce* for Firestore and Functions. Register debug tokens for dev only.
-4. Set the device master secret: `firebase functions:secrets:set DEVICE_MASTER_SECRET` (use `openssl rand -hex 32`). Never reuse across projects.
-5. `cd functions && npm ci && cd .. && firebase deploy --only firestore,functions`
-6. Enable Firestore TTL on `rateLimits.expiresAt`, `deviceNonces.expiresAt`, `scanSessions.purgeAt` (declared in `firestore.indexes.json`).
-7. Restrict API keys to package name / bundle ID and required APIs; set budget alerts and function `maxInstances` (already set).
-8. **First admin:** sign up in the app, verify email, then on a trusted machine `node scripts/bootstrap-admin.js <projectId> <email>`. It refuses to run if an admin exists. Sign in again and enrol MFA.
-9. App: add `google-services.json` / `GoogleService-Info.plist` (git-ignored), `cd app && npm ci`, build a dev client (Expo Go is not supported).
-10. Local dev: `firebase emulators:start`; set `USE_EMULATOR=1`.
-11. Hooks: `mkdir .githooks && mv .githooks-pre-commit .githooks/pre-commit && chmod +x .githooks/pre-commit && git config core.hooksPath .githooks`.
+Each patient gets a **unique patient ID** (`MB-XXXX-XXXX`, unique by transaction, not by chance). The admin sees every user's condition and
+medicines the moment they are saved. Nothing is pre-filled or sample data: the app starts empty and stores only what people type.
 
-## Pairing an ESP32 securely
-1. Admin app -> Devices -> Create pairing code (single use, expires in 10 min, only its hash is stored).
-2. Copy `esp32/secrets.example.h` to `secrets.h`, fill Wi-Fi, `API_BASE`, and the root CA PEM of your endpoint.
-3. Flash, open the serial monitor, type the code. The device calls `POST /devicePair`, receives `deviceId` + `key` once, stores them in NVS.
-4. Each device has its own key: `HMAC(master, deviceId|keyVersion)`. Nothing per-device is stored server-side.
-5. Rotate/revoke from Admin app: `keyVersion` bumps, so the old key is rejected on the very next message.
-6. Protect the secret on the ESP32: enable **flash encryption, secure boot v2 and NVS encryption**; disable UART/JTAG download in production; never commit `secrets.h`.
+## Screens (sidebar button at the top-left on every screen)
+* **User sidebar:** My patients, Register patient, Scan card, Service requests, Devices.
+* **Admin sidebar:** Patients, Scan card, Approvals (live count), Users, Devices, and under Security: Security alerts, Audit log.
+* Phones/tablets: the menu slides in over the page (close with the x, by tapping outside, or by picking an item).
+  Laptops/desktops (>= 1024 px): the menu is docked open and the same top-left button collapses or expands it.
+* Layout adapts from 360 px to wide desktops (patient cards flow into 1, 2 or 3 columns). Admin mode is navy, user mode is teal.
 
-## Device API (proposed default, configurable)
-`POST {API_BASE}/deviceIngest` over TLS (validate the server cert; no `setInsecure`).
-Headers: `x-ts` (unix seconds), `x-nonce` (16-32 hex chars, random per message), `x-sig`.
-`x-sig = hex(HMAC_SHA256(deviceKey, "<x-ts>.<x-nonce>.<raw JSON body>"))`
-Body (strict schema, <= 512 bytes): `{"deviceId":"dev_ab12...","type":"heartbeat|uid_scan","uid":"04A32B1C","fw":"1.0","rssi":-60}`
-Backend checks in order: IP rate limit, size/schema, device exists + active, signature, timestamp within +/-60 s, nonce unused (atomic `create`, 5 min TTL), per-device rate limit. Failures create `securityAlerts` (unknown device, revoked device, bad signature, stale, replay).
-Responses: `200 {ok,accepted}`, `400` schema, `401` identity/signature/freshness, `409` replay, `429` rate limit.
-`POST /devicePair` body `{"code":"A1B2C3D4E5"}` returns `{deviceId,keyVersion,key}` once.
-Swap transports (e.g. BLE for provisioning only) via `app/src/transport/DeviceTransport.js`.
+## Real-time
+Every list uses a Firestore `onSnapshot` listener scoped to the user's role and detached when the screen closes. A "Live / Reconnecting /
+Offline" badge is always visible. A reader going silent turns "offline" on its own (time-driven), and a suspended user is signed out at once.
+Data is shown only after the backend has saved it.
 
-## Tests
-* `cd functions && npm run test:unit`: UID normalization, HMAC forgery/tamper/rotation, freshness (ran and passes here).
-* `npm run test:emu` (needs Firebase CLI + Java): rules (cross-user leak, no client writes, admin needs MFA, suspended/pending denied), privilege checks, **25-way concurrent registration yields one winner**, duplicate name hiding, approval reservation, stale-version refusal, nonce replay.
+## Run it
+**A. See it now (no Firebase needed).** Needs Node 20+. It runs the real app screens in a browser against a local test server that starts **empty**:
+```
+cd preview
+npm ci
+node build.mjs
+node syncserver.mjs
+```
+Open `http://127.0.0.1:4173/?as=user1` (user), `?as=admin` (admin), `?as=user2` (a second user) in separate windows. Sign-in here does not check
+passwords. Create data by using the forms. Simulate a reader with PowerShell: `curl.exe -X POST http://127.0.0.1:4173/sim/uid -d '{\"deviceId\":\"<id from Devices>\",\"uid\":\"04:a3:2b:1c\"}'`.
 
-## UI tests and screenshots (no phone needed)
-`cd preview && npm ci && npm run uitest` runs 25 behaviour checks on the real app code in headless Chromium (react-native-web,
-Firebase replaced by fixtures). `npm run shots` regenerates `screenshots/`. `node --test app/test/errors.test.mjs` tests error mapping.
-These do not replace on-device tests (Play Integrity, Keychain, FLAG_SECURE, real Firebase).
+**B. Real system.** `firebase.json`, `firestore.rules`, `functions/`, `app/`, `esp32/`. Steps: create 3 Firebase projects (dev, staging, prod) on the Blaze plan; enable
+Email/Password and Identity Platform with TOTP MFA; `firebase functions:secrets:set DEVICE_MASTER_SECRET`; `cd functions && npm ci`; `firebase deploy --only firestore,functions`;
+create the first admin with `scripts/bootstrap-admin.js <projectId> <email>` (sign up in the app and verify your email first); build the app (`app/` holds source only, so create a
+React Native 0.76 project, copy `src/` and `index.js`, add `google-services.json`, register the App Check debug token). Pair a reader: Admin > Devices > Create pairing code,
+flash `esp32/meditbot_rfid.ino`, type the code in the serial monitor (details in `docs/SECURITY.md`).
+The app is React Native, so on a laptop it runs through a web build (react-native-web) that still needs a web Firebase module; that part is **not included**. The preview above proves the layout and behaviour.
 
-## Real-time sync (verified)
-`cd preview && python3 sync_tests.py` opens a User client and an Admin client against one shared live store and asserts, with no reloads:
-user adds patient -> admin sees it; user submits a card -> admin approval queue updates; admin approves -> user's card flips
-pending -> active; device goes silent -> both show offline (time-driven, no new data needed) and back online; offline badge and
-clean resync after a dropped connection; admin suspends a user -> user is signed out at once and stays locked out until re-approved.
-How it works in production: screens use Firestore `onSnapshot` listeners (`app/src/data/live.js`), scoped by role and detached on unmount;
-the live `users/{uid}` listener signs a suspended user out immediately and Firestore rules re-check the user's live status on every request.
-Note: these tests use a stand-in server with the same rules; Firestore's own push behaviour and the emulator suite (`npm run test:emu`) still need running on your machine.
+## Protecting and preserving patient data
+* Read access: owner or admin only (Firestore rules, deny by default). Clients cannot write anything; every write is a validated Cloud Function.
+* Never logged: names, conditions, medicines and notes are kept out of the audit log and alerts (IDs and codes only).
+* Preserved: no hard delete exists. "Archive" hides a patient; every edit or archive first saves the previous version to `patients/{id}/revisions` (append-only, admin-only).
+* Turn these on in Google Cloud (verify flags with `gcloud firestore ... --help`):
+  `gcloud firestore databases update --database='(default)' --enable-pitr --delete-protection` and a scheduled backup,
+  e.g. `gcloud firestore backups schedules create --database='(default)' --recurrence=daily --retention=14d`.
+* Encrypted in transit (TLS) and at rest (Google). Application-level field encryption is not added. Compliance (HIPAA/GDPR) is not assessed.
+
+## Data model
+`users`, `patients` (name, nameLower, patientCode, condition, medications[{name,dosage,frequency,instructions}], notes, ownerUserId, archived, version, audit fields),
+`patientCodes` (backend only), `patients/{id}/revisions` (history), `cardRegistrations/{UID}` (UID is the document ID), `scanSessions`, `approvalRequests`,
+`serviceRequests`, `devices` (no secrets), `auditLogs`, `securityAlerts`; `pairingCodes`, `deviceNonces`, `rateLimits` are backend-only. Field limits: name 80, condition 300,
+notes 500, up to 20 medicines (name 80, dosage 40, frequency 40, instructions 200).
 
 ## APIs and services required
-**Google Cloud / Firebase APIs to enable (Blaze plan required for Functions and Secret Manager):**
-| API / service | Why |
-|---|---|
-| Cloud Firestore API | patients, cards, devices, audit, real-time listeners |
-| Firebase Authentication + Identity Toolkit API (Identity Platform upgrade) | sign-in, email verification, **TOTP MFA** |
-| Cloud Functions API (2nd gen) with Cloud Run Admin, Cloud Build, Artifact Registry, Eventarc APIs | callables + device HTTPS endpoints (deploy dependencies) |
-| Secret Manager API | `DEVICE_MASTER_SECRET` |
-| Firebase App Check API + **Play Integrity API** (Android) + **App Attest / DeviceCheck** (iOS, Apple developer account) | only genuine app builds reach the backend |
-| Firebase Management API, Service Usage API, Cloud Resource Manager API, Identity and Access Management API | CLI deploy and IAM least-privilege setup |
-| Cloud Logging / Monitoring, Cloud Billing Budget API | alerts and denial-of-wallet budgets |
+**Google Cloud / Firebase (Blaze plan):** Cloud Firestore; Firebase Authentication + Identity Toolkit API (Identity Platform, for TOTP MFA); Cloud Functions 2nd gen with Cloud Run Admin,
+Cloud Build, Artifact Registry and Eventarc APIs; Secret Manager; Firebase App Check with Play Integrity (Android) and App Attest/DeviceCheck (iOS); Firebase Management, Service Usage,
+Cloud Resource Manager and IAM APIs (CLI deploy); Cloud Logging/Monitoring and Billing Budget API. No paid third-party APIs.
 
-**Our own API surface (Cloud Functions, region `europe-west1`):**
-| Type | Endpoint | Caller | Needs |
-|---|---|---|---|
-| callable | `ensureProfile` | any verified user | App Check |
-| callable | `savePatient`, `startScanSession`, `confirmCardRegistration`, `deactivateCard`, `reassignCardFn` | user or admin | App Check, role, active account |
-| callable (admin only, re-auth <5 min) | `archivePatient` | admin | App Check, MFA, recent sign-in |
-| callable (admin only, re-auth <5 min) | `setUserAccess`, `forceSignOut`, `deleteUser`, `reassignPatientOwner`, `decideApproval`, `createPairingCode`, `revokeDevice`, `updateDevice` | admin | App Check, MFA, recent sign-in |
-| HTTPS | `POST /devicePair` | ESP32 once | single-use pairing code |
-| HTTPS | `POST /deviceIngest` | ESP32 | TLS + HMAC + timestamp + nonce |
+**Our endpoints (`europe-west1`):** callables `ensureProfile`, `savePatient` (create: user/admin; edit: admin), `archivePatient` (admin), `createServiceRequest`, `decideServiceRequest` (admin),
+`startScanSession`, `confirmCardRegistration`, `deactivateCard`, `reassignCardFn`, `decideApproval` (admin), `setUserAccess`, `forceSignOut`, `deleteUser`, `reassignPatientOwner`,
+`createPairingCode`, `revokeDevice`, `updateDevice` (admin). HTTPS for the ESP32: `POST /devicePair` (single-use code) and `POST /deviceIngest` (TLS + HMAC + timestamp + nonce).
 
-**Tooling:** Node 20, Firebase CLI, Java 11+ (emulators), Android Studio / Xcode (dev build), Arduino-ESP32 core 2.x with the MFRC522 library.
-No third-party paid APIs are used; everything runs on Firebase.
+**Device message format:** headers `x-ts` (unix seconds), `x-nonce` (16-32 hex), `x-sig = hex(HMAC_SHA256(deviceKey, "<ts>.<nonce>.<raw body>"))`; body
+`{"deviceId":"dev_..","type":"heartbeat|uid_scan","uid":"04A32B1C","fw":"1.0","rssi":-60}`. Key = `HMAC(masterSecret, deviceId|keyVersion)`; revoke/rotate bumps `keyVersion`.
+
+## Tests (all run from their own folder; on Windows use `python`)
+| What | Command | Result here |
+|---|---|---|
+| Backend unit (UID, HMAC, freshness, role check, patient schema and ID) | `cd functions && npm ci && npm run test:unit` | 10/10 |
+| App unit (error messages) | `node --test app/test/errors.test.mjs` | 2/2 |
+| UI behaviour (real screens in Chromium) | `cd preview && npm ci && node build.mjs && python ui_tests.py` | 16/16 |
+| Real-time, several clients at once | `python sync_tests.py` | 10/10 |
+| Screenshots (phone + desktop) | `python shoot.py` | writes `screenshots/` |
+| Firestore rules, concurrency, replay, ID collision, history | `cd functions && npm run test:emu` (Java + Firebase CLI) | written, **not run here** |
+Setup once: `pip install playwright pillow` and `python -m playwright install chromium`.
+The browser tests use a stand-in server that mirrors the backend's rules; they test the app's screens and listeners, not Firebase itself.
 
 ## CI
-`.github/workflows/ci.yml` runs: secret scan, backend audit (production deps) + unit tests, Firestore emulator tests (Java 21),
-app install + audit + unit test (`npm ci --ignore-scripts --legacy-peer-deps`), and the browser UI + two-client sync tests.
-Windows note: run `python` (not `python3`) and run each command from the folder named in this README (`functions`, `app`, `preview`).
+`.github/workflows/ci.yml`: secret scan, backend audit (production deps) + unit tests, emulator tests, app install + audit + unit test, browser UI + real-time tests.

@@ -40,3 +40,26 @@ test('Access: active matching account passes; suspended, missing and stale-role 
   assert.strictEqual(accountProblem('user', { status: 'active', role: 'admin' }), 'stale-role');
   assert.strictEqual(accountProblem('user', null), 'no-profile');
 });
+
+const P = require('../src/lib/patient');
+test('Patient ID: format, no ambiguous characters, effectively unique', () => {
+  const seen = new Set();
+  for (let i = 0; i < 2000; i++) { const c = P.makeCode(); assert.match(c, P.CODE_RE); seen.add(c); }
+  assert.strictEqual(seen.size, 2000);
+});
+const { z } = require('zod');
+const schema = z.object(P.fieldShape).strict();
+test('Patient schema: trims, applies defaults, keeps what was entered', () => {
+  const r = schema.parse({ name: '  Test A ', condition: ' cond ', medications: [{ name: ' Med1 ', dosage: '5 mg' }] });
+  assert.strictEqual(r.name, 'Test A'); assert.strictEqual(r.condition, 'cond'); assert.strictEqual(r.notes, '');
+  assert.deepStrictEqual(r.medications[0], { name: 'Med1', dosage: '5 mg', frequency: '', instructions: '' });
+});
+test('Patient schema: rejects blank name, oversize fields, too many medicines, unknown keys', () => {
+  const bad = [{ name: '   ' }, { name: 'x'.repeat(81) }, { name: 'a', condition: 'x'.repeat(301) }, { name: 'a', notes: 'x'.repeat(501) },
+    { name: 'a', medications: Array(21).fill({ name: 'm' }) }, { name: 'a', medications: [{ name: '' }] }, { name: 'a', medications: [{ name: 'm', extra: 1 }] }, { name: 'a', role: 'admin' }];
+  for (const b of bad) assert.ok(!schema.safeParse(b).success, JSON.stringify(b).slice(0, 60));
+});
+test('Stored fields derive nameLower and nothing else sneaks in', () => {
+  const f = P.toStoredFields(schema.parse({ name: 'Ab C' }));
+  assert.deepStrictEqual(Object.keys(f).sort(), ['condition', 'medications', 'name', 'nameLower', 'notes']); assert.strictEqual(f.nameLower, 'ab c');
+});

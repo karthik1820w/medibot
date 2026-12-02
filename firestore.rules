@@ -28,6 +28,11 @@ service cloud.firestore {
     match /patients/{id} {
       allow read: if isAdmin() || (isUser() && resource.data.ownerUserId == uid());
       allow write: if false;
+      match /revisions/{v} { allow read: if isAdmin(); allow write: if false; }   // append-only history, admin only
+    }
+    match /serviceRequests/{id} {
+      allow read: if isAdmin() || (isUser() && resource.data.requestedBy == uid());
+      allow write: if false;
     }
     match /cardRegistrations/{normalizedUid} {
       allow read: if isAdmin() || (isUser() && resource.data.ownerUserId == uid());

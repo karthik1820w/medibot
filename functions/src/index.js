@@ -11,6 +11,7 @@ const { hit } = require('./lib/ratelimit');
 const { audit, alert } = require('./lib/audit');
 const { registerCard, reassignCard } = require('./lib/cards');
 const { accountProblem } = require('./lib/access');
+const P = require('./lib/patient');
 
 initializeApp();
 const db = getFirestore();
@@ -95,52 +96,68 @@ exports.deleteUser = onCall(OPTS, async (req) => {
   return { ok: true };
 });
 
-// ---------- patients (versioned writes) ----------
-const patientSchema = z.object({
+// ---------- patients (versioned writes, full history kept) ----------
+const savePatientSchema = z.object({
   patientId: id.optional(), expectedVersion: z.number().int().min(1).optional(),
-  name: z.string().trim().min(1).max(80),
-  identifier: z.string().trim().max(40).optional(),
-  notes: z.string().trim().max(500).optional(),
-  condition: z.string().trim().max(1000).optional(),
-  prescription: z.string().trim().max(1000).optional(),
-});
+  ownerUserId: z.string().min(1).max(128).optional(), ...P.fieldShape,
+}).strict();
+
+// Users REGISTER patients (they own them). Only admins can edit or archive afterwards; users ask via a service request.
 exports.savePatient = onCall(OPTS, async (req) => {
   const me = await guard(req, { name: 'savePatient' });
-  const d = parse(patientSchema, req.data);
-  const fields = { name: d.name, nameLower: d.name.toLowerCase(), identifier: d.identifier ?? null, notes: d.notes ?? null };
-  if (!d.patientId || d.condition !== undefined) fields.condition = d.condition ?? null;
-  if (!d.patientId || d.prescription !== undefined) fields.prescription = d.prescription ?? null;
+  const d = parse(savePatientSchema, req.data);
+  const fields = P.toStoredFields(d);
   if (!d.patientId) {
-    const ref = db.collection('patients').doc();
-    await ref.set({ ...fields, ownerUserId: me.uid, archived: false, version: 1, createdBy: me.uid, createdAt: FieldValue.serverTimestamp(), updatedBy: me.uid, updatedAt: FieldValue.serverTimestamp() });
-    await audit(db, { type: 'patient_created', actorUid: me.uid, actorRole: me.role, targetType: 'patient', targetId: ref.id });
-    return { patientId: ref.id, version: 1 };
+    let owner = me.uid;
+    if (d.ownerUserId && d.ownerUserId !== me.uid) {
+      if (me.role !== 'admin') throw new HttpsError('permission-denied', 'Not allowed.');
+      const o = await db.doc(`users/${d.ownerUserId}`).get();
+      if (!o.exists || o.data().status !== 'active') throw new HttpsError('failed-precondition', 'Target user is not active.');
+      owner = d.ownerUserId;
+    }
+    const out = await P.createPatient(db, { actorUid: me.uid, ownerUserId: owner, fields });
+    await audit(db, { type: 'patient_created', actorUid: me.uid, actorRole: me.role, targetType: 'patient', targetId: out.id });
+    return { patientId: out.id, patientCode: out.code, version: 1 };
   }
-  const ref = db.doc(`patients/${d.patientId}`);
-  const version = await db.runTransaction(async (tx) => {
-    const s = await tx.get(ref);
-    if (!s.exists) throw new HttpsError('not-found', 'Patient not found.');
-    const p = s.data();
-    if (me.role !== 'admin' && p.ownerUserId !== me.uid) throw new HttpsError('permission-denied', 'Not allowed.');
-    if (p.version !== d.expectedVersion) throw new HttpsError('aborted', 'This record changed. Review and retry.');
-    tx.update(ref, { ...fields, version: p.version + 1, updatedBy: me.uid, updatedAt: FieldValue.serverTimestamp() });
-    return p.version + 1;
-  });
+  if (me.role !== 'admin') throw new HttpsError('permission-denied', 'Only an admin can edit a registered patient. Send a service request instead.');
+  if (!d.expectedVersion) throw new HttpsError('invalid-argument', 'Invalid input.');
+  const version = await P.updatePatient(db, { patientId: d.patientId, expectedVersion: d.expectedVersion, actorUid: me.uid, fields });
   await audit(db, { type: 'patient_updated', actorUid: me.uid, actorRole: me.role, targetType: 'patient', targetId: d.patientId });
   return { patientId: d.patientId, version };
 });
 
 exports.archivePatient = onCall(OPTS, async (req) => {
-  const me = await guard(req, { admin: true, recent: true, name: 'archivePatient' });
+  const me = await guard(req, { admin: true, name: 'archivePatient' });
   const d = parse(z.object({ patientId: id, expectedVersion: z.number().int().min(1) }), req.data);
-  const ref = db.doc(`patients/${d.patientId}`);
+  await P.updatePatient(db, { patientId: d.patientId, expectedVersion: d.expectedVersion, actorUid: me.uid, archive: true });
+  await audit(db, { type: 'patient_archived', actorUid: me.uid, actorRole: 'admin', targetType: 'patient', targetId: d.patientId });
+  return { ok: true };
+});
+
+// ---------- service requests (user asks, admin decides) ----------
+exports.createServiceRequest = onCall(OPTS, async (req) => {
+  const me = await guard(req, { name: 'createServiceRequest', limit: { n: 10, win: 60 } });
+  const d = parse(z.object({ patientId: id, category: z.enum(P.CATEGORIES), message: z.string().trim().min(1).max(500) }).strict(), req.data);
+  const pat = await db.doc(`patients/${d.patientId}`).get();
+  if (!pat.exists || pat.data().archived || (me.role !== 'admin' && pat.data().ownerUserId !== me.uid)) throw new HttpsError('not-found', 'Patient not found.');
+  const ref = db.collection('serviceRequests').doc();
+  await ref.set({ patientId: d.patientId, ownerUserId: pat.data().ownerUserId, requestedBy: me.uid, category: d.category, message: d.message,
+    status: 'pending', version: 1, createdAt: FieldValue.serverTimestamp() });
+  await audit(db, { type: 'service_request_created', actorUid: me.uid, actorRole: me.role, targetType: 'serviceRequest', targetId: ref.id, meta: { category: d.category } });
+  return { requestId: ref.id };
+});
+
+exports.decideServiceRequest = onCall(OPTS, async (req) => {
+  const me = await guard(req, { admin: true, name: 'decideServiceRequest' });
+  const d = parse(z.object({ requestId: id, decision: z.enum(['approved', 'rejected']), note: z.string().trim().max(200).optional() }).strict(), req.data);
+  const ref = db.doc(`serviceRequests/${d.requestId}`);
   await db.runTransaction(async (tx) => {
     const s = await tx.get(ref);
-    if (!s.exists) throw new HttpsError('not-found', 'Patient not found.');
-    if (s.data().version !== d.expectedVersion) throw new HttpsError('aborted', 'This record changed. Review and retry.');
-    tx.update(ref, { archived: true, version: s.data().version + 1, updatedBy: me.uid, updatedAt: FieldValue.serverTimestamp() });
+    if (!s.exists) throw new HttpsError('not-found', 'Request not found.');
+    if (s.data().status !== 'pending') throw new HttpsError('failed-precondition', 'Already decided.');
+    tx.update(ref, { status: d.decision, note: d.note ?? null, decidedBy: me.uid, decidedAt: FieldValue.serverTimestamp(), version: s.data().version + 1 });
   });
-  await audit(db, { type: 'patient_archived', actorUid: me.uid, actorRole: me.role, targetType: 'patient', targetId: d.patientId });
+  await audit(db, { type: 'service_request_decided', actorUid: me.uid, actorRole: 'admin', targetType: 'serviceRequest', targetId: d.requestId, meta: { decision: d.decision } });
   return { ok: true };
 });
 
@@ -154,6 +171,7 @@ exports.reassignPatientOwner = onCall(OPTS, async (req) => {
     const s = await tx.get(ref);
     if (!s.exists) throw new HttpsError('not-found', 'Patient not found.');
     if (s.data().version !== d.expectedVersion) throw new HttpsError('aborted', 'This record changed. Review and retry.');
+    P.snapshotRevision(tx, ref, s.data(), me.uid);
     tx.update(ref, { ownerUserId: d.newOwnerUserId, version: s.data().version + 1, updatedBy: me.uid, updatedAt: FieldValue.serverTimestamp() });
   });
   // cards follow their patient (done in batches; fine for caregiver-scale data)

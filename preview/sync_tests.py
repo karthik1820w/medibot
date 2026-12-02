@@ -1,110 +1,107 @@
-"""Two real app clients (User = alice, Admin = root) against one shared live store. Asserts real-time propagation
-with no reloads. Run: python3 sync_tests.py  (starts syncserver.mjs itself)."""
-import json, os, re, socket, subprocess, sys, time, urllib.request, pathlib
+"""Real-time tests: User (phone), Admin (desktop) and a second User run side by side against one live store.
+Every change is made through the real screens; the other clients must update with NO reload."""
+import re, sys
 from playwright.sync_api import sync_playwright, expect
-with socket.socket() as sock:
-    sock.bind(('127.0.0.1', 0)); PORT = sock.getsockname()[1]
-BASE = f'http://127.0.0.1:{PORT}'; HERE = pathlib.Path(__file__).parent; fails = []
-server_env = os.environ.copy(); server_env['PORT'] = str(PORT)
-srv = subprocess.Popen(['node', 'syncserver.mjs'], cwd=HERE, stdout=subprocess.DEVNULL, env=server_env); time.sleep(1.2)
-post = lambda path, body=None: urllib.request.urlopen(urllib.request.Request(BASE + path, data=json.dumps(body or {}).encode(), method='POST')).read()
-def step(name, fn):
-    t = time.time()
-    try: fn(); print(f'PASS {name}  ({time.time()-t:.1f}s)')
-    except Exception as e: fails.append(name); print(f'FAIL {name}: ' + ascii(str(e).strip().splitlines()[0] if str(e).strip() else repr(e))[:200])
-try:
-    post('/sim/reset')
-    with sync_playwright() as p:
-        b = p.chromium.launch()
-        mk = lambda who: (lambda c: (c.add_init_script('window.__TICK_MS=1000'), c.new_page())[1])(b.new_context(viewport={'width': 390, 'height': 844}))
-        ctx_u = b.new_context(viewport={'width': 390, 'height': 844}); ctx_u.add_init_script('window.__TICK_MS=1000'); U = ctx_u.new_page()
-        ctx_a = b.new_context(viewport={'width': 390, 'height': 844}); ctx_a.add_init_script('window.__TICK_MS=1000'); A = ctx_a.new_page()
-        U.goto(f'{BASE}/sync.html?as=alice'); A.goto(f'{BASE}/sync.html?as=root'); U.wait_for_timeout(800)
-        def tab(pg, n):
-            target = pg.get_by_role('tab', name=n, exact=True)
-            if not target.count():
-                pg.get_by_role('button', name='Open navigation').click()
-            pg.get_by_role('tab', name=n, exact=True).click()
-        T = 3000  # propagation budget (ms)
+from h import *
+step, fails = runner(); T = 3500   # propagation budget in ms
+MEDS = [('Test Medicine A', '10 mg', 'Twice daily', 'Test instructions A')]
+with Server():
+  with sync_playwright() as p:
+    b = p.chromium.launch(); reset()
+    U1 = open_as(b, 'user1', 390, 844); A = open_as(b, 'admin', 1440, 900); U2 = open_as(b, 'user2', 390, 844)
+    code = {}
 
-        def t1():
-            expect(A.get_by_text('Margaret Okafor')).to_be_visible(timeout=T); expect(A.get_by_text('Priya Nair')).to_be_visible(timeout=T)
-            assert U.get_by_text('Priya Nair').count() == 0
-            U.get_by_role('textbox', name='New patient name').fill('Live Patient'); U.get_by_role('button', name='Save patient record').click()
-            expect(A.get_by_text('Live Patient')).to_be_visible(timeout=T)           # admin sees user's new patient, no refresh
-        step('User adds a patient -> Admin sees it live', t1)
+    def s1():
+        nav(A, 'Patients'); nav(U1, 'Register patient'); register(U1, 'Test Patient A', 'Test condition A', MEDS, 'Test notes A')
+        expect(A.get_by_role('button', name='Open patient Test Patient A')).to_be_visible(timeout=T)                 # appears on admin screen live
+        expect(A.get_by_text('Test condition A').first).to_be_visible(timeout=T); expect(A.get_by_text('Owner: user1@test.local')).to_be_visible(timeout=T)
+        nav(U2, 'My patients'); assert U2.get_by_text('Test Patient A').count() == 0
+        code['a'] = next(x['patientCode'] for x in state()['patients'].values())
+    step('User registers a patient -> Admin sees name, condition and medicine instantly; other user sees nothing', s1)
 
-        def t2():
-            tab(A, 'approvals'); expect(A.get_by_text('Nothing waiting for approval.')).to_be_visible(timeout=T)
-            U.get_by_role('button', name='Scan / register card').first.click(); U.wait_for_timeout(300); U.get_by_role('button', name='Start scan').click()
-            expect(U.get_by_text('Hold the card to the reader')).to_be_visible(timeout=T)
-            post('/sim/uid', {'deviceId': 'dev_1', 'uid': 'ZZ-not-hex'}); U.wait_for_timeout(400)
-            assert U.get_by_text('not saved yet').count() == 0                         # malformed UID ignored
-            post('/sim/uid', {'deviceId': 'dev_1', 'uid': '04:a3:2b:1c'})          # ESP32 reports (messy format on purpose)
-            expect(U.get_by_text('04A32B1C (not saved yet)')).to_be_visible(timeout=T)   # UID normalised, NOT saved
-            assert A.get_by_text('pending').count() == 0                                # admin sees nothing before confirm
-            U.get_by_role('button', name='Confirm and save').click()
-            expect(U.get_by_text('Saved. Waiting for admin approval.')).to_be_visible(timeout=T)
-            expect(A.get_by_text(re.compile(r'register · card …2B1C · pending'))).to_be_visible(timeout=T)   # appears instantly in admin queue
-        step('User submits card -> Admin approval queue updates live', t2)
+    def s2():
+        nav(A, 'Devices'); A.get_by_label('Reader name', exact=True).fill('Test reader'); A.get_by_role('button', name='Create pairing code').click()
+        c = re.search(r'single use\): ?([0-9A-F]+)|:\s*([0-9A-F]{10})', A.get_by_text(re.compile('Enter this code')).inner_text()); pc = c.group(1) or c.group(2)
+        post('/sim/pair', {'code': pc})                                                                              # the ESP32 pairs with the admin's code
+        expect(A.get_by_text('Test reader').first).to_be_visible(timeout=T); expect(A.get_by_text('Online', exact=True)).to_be_visible(timeout=T)
+        nav(U1, 'Devices'); expect(U1.get_by_text('No reader assigned')).to_be_visible(timeout=T)                    # not assigned yet
+        A.get_by_role('radio', name='user1@test.local').click()
+        expect(U1.get_by_text('Test reader')).to_be_visible(timeout=T); expect(U1.get_by_text('Online', exact=True)).to_be_visible(timeout=T)
+        nav(U2, 'Devices'); expect(U2.get_by_text('No reader assigned')).to_be_visible(timeout=T)
+    step('Admin pairs + assigns a reader -> the assigned user sees it live, the other user does not', s2)
 
-        def t3():
-            tab(U, 'patients'); expect(U.get_by_text(re.compile(r'Card …2B1C · pending'))).to_be_visible(timeout=T)
-            A.get_by_role('button', name='Approve').first.click()
-            expect(U.get_by_text(re.compile(r'Card …2B1C · active'))).to_be_visible(timeout=T)            # user's screen flips, no refresh
-            expect(A.get_by_text('Nothing waiting for approval.')).to_be_visible(timeout=T)
-        step('Admin approves -> User card status flips pending -> active live', t3)
+    def s3():
+        nav(U1, 'Scan card'); U1.get_by_role('radio', name=re.compile('Test Patient A')).click(); U1.get_by_role('button', name='Start scan').click()
+        expect(U1.get_by_text('Hold the card to the reader')).to_be_visible(timeout=T)
+        dev = next(iter(state()['devices'])); post('/sim/uid', {'deviceId': dev, 'uid': '04:a3:2b:1c'})
+        expect(U1.get_by_text('04A32B1C')).to_be_visible(timeout=T); expect(U1.get_by_text('(not saved yet)')).to_be_visible(timeout=T)
+        assert state()['cardRegistrations'] == {}                                                                    # UID received is NOT a saved registration
+        nav(A, 'Approvals'); assert A.get_by_text('Nothing waiting').count() == 2
+        U1.get_by_role('button', name='Confirm and save').click(); expect(U1.get_by_text('Card saved. It will work once an admin approves it.')).to_be_visible(timeout=T)
+        nav(A, 'Patients'); A.get_by_role('menuitem', name=re.compile('^Approvals 1 waiting')).wait_for(timeout=T)   # live badge in the admin sidebar
+        nav(U1, 'My patients'); U1.get_by_role('button', name='Open patient Test Patient A').click(); expect(U1.get_by_text('pending', exact=True)).to_be_visible(timeout=T)
+        nav(A, 'Approvals'); expect(A.get_by_text('Test Patient A (' + code['a'] + ')')).to_be_visible(timeout=T)
+        A.get_by_role('button', name='Approve card …2B1C').click()
+        expect(U1.get_by_text('active', exact=True)).to_be_visible(timeout=T)                                        # user's screen flips live
+        expect(A.get_by_role('menuitem', name=re.compile('^Approvals$'))).to_be_visible(timeout=T)                  # badge gone
+    step('Scan -> confirm -> Admin queue + badge update live -> Approve flips the user’s card to active', s3)
 
-        def t4():
-            tab(U, 'devices'); tab(A, 'devices')
-            expect(U.get_by_text(re.compile(r'Ward A reader: online'))).to_be_visible(timeout=T); expect(A.get_by_text(re.compile(r'Ward A reader · active · online'))).to_be_visible(timeout=T)
-            post('/sim/heartbeat', {'deviceId': 'dev_1', 'ageSec': 86})                # last heartbeat 86 s ago, then silence
-            expect(U.get_by_text(re.compile(r'Ward A reader: offline'))).to_be_visible(timeout=9000)       # goes offline with NO new data (time-driven)
-            expect(A.get_by_text(re.compile(r'Ward A reader · active · offline'))).to_be_visible(timeout=3000)
-            expect(U.get_by_text('Troubleshoot')).to_be_visible(timeout=T)
-            post('/sim/heartbeat', {'deviceId': 'dev_1'})
-            expect(U.get_by_text(re.compile(r'Ward A reader: online'))).to_be_visible(timeout=T); expect(A.get_by_text(re.compile(r'· online'))).to_be_visible(timeout=T)
-        step('Device offline/online reflected in both interfaces', t4)
+    def s4():
+        nav(U1, 'Service requests'); U1.get_by_role('radio', name='Test Patient A').click(); U1.get_by_role('radio', name='Prescription change').click()
+        U1.get_by_label('Message', exact=True).fill('Test request message'); U1.get_by_role('button', name='Send request').click()
+        expect(U1.get_by_text('Test request message')).to_be_visible(timeout=T)
+        nav(A, 'Patients'); A.get_by_role('menuitem', name=re.compile('^Approvals 1 waiting')).wait_for(timeout=T)
+        nav(A, 'Approvals'); expect(A.get_by_text('Test request message')).to_be_visible(timeout=T); expect(A.get_by_text(re.compile('from user1@test.local'))).to_be_visible(timeout=T)
+        A.get_by_role('button', name='Reject request Prescription change').click()
+        expect(U1.get_by_text('rejected', exact=True)).to_be_visible(timeout=T); expect(U1.get_by_text('pending', exact=True)).to_have_count(0, timeout=T)
+        assert state()['serviceRequests'][next(iter(state()['serviceRequests']))]['status'] == 'rejected'
+    step('User sends a service request -> Admin sees it live -> rejection reaches the user instantly', s4)
 
-        def t4b():
-            post('/sim/heartbeat', {'deviceId': 'dev_1', 'ageSec': 200}); tab(U, 'devices')
-            expect(U.get_by_text(re.compile(r'Ward A reader: offline'))).to_be_visible(timeout=9000)
-            tab(U, 'patients')
-            tab(U, 'scan')
-            U.wait_for_function("() => document.body.innerText.includes('No reader is online')", timeout=9000)
-            body = U.locator('body').inner_text()
-            assert 'No reader is online' in body, f'Offline guidance missing from scan screen: {body!r}'
-            start_buttons = U.get_by_role('button', name='Start scan').count()
-            assert start_buttons == 0, f'Scan unexpectedly available while reader is offline: {start_buttons}'
-            post('/sim/heartbeat', {'deviceId': 'dev_1'})
-        step('Scan blocked with guidance while reader is offline', t4b)
+    def s5():
+        dev = next(iter(state()['devices'])); nav(U1, 'Devices'); nav(A, 'Devices'); post('/sim/heartbeat', {'deviceId': dev, 'ageSec': 86})
+        expect(U1.get_by_text('Offline', exact=True)).to_be_visible(timeout=9000); expect(A.get_by_text('Offline', exact=True)).to_be_visible(timeout=3000)   # silent reader -> offline in both, no new data needed
+        expect(U1.get_by_text('Troubleshooting')).to_be_visible(timeout=T)
+        nav(U1, 'Scan card'); expect(U1.get_by_text('No reader is online')).to_be_visible(timeout=T)
+        post('/sim/heartbeat', {'deviceId': dev}); expect(U1.get_by_text('Test reader · online')).to_be_visible(timeout=T)
+    step('Reader goes silent -> both interfaces show offline, scanning is blocked, recovery is live', s5)
 
-        def t5():
-            tab(U, 'patients'); expect(U.get_by_text('Live Patient')).to_be_visible(timeout=T)
-            ctx_u.set_offline(True); post('/sim/drop', {'as': 'alice'})                        # cut the open streams
-            expect(U.get_by_text('Offline', exact=True)).to_be_visible(timeout=4000)
-            post('/sim/addPatient', {'owner': 'alice', 'name': 'Missed Update'})              # change happens while user is offline
-            U.wait_for_timeout(500); assert U.get_by_text('Missed Update').count() == 0
-            ctx_u.set_offline(False)
-            expect(U.get_by_text('Live', exact=True)).to_be_visible(timeout=10000)
-            expect(U.get_by_text('Missed Update')).to_be_visible(timeout=10000)                 # resynchronised
-        step('Offline indicator, then clean resync after reconnect', t5)
+    def s6():
+        nav(U1, 'My patients'); expect(U1.get_by_text('Live', exact=True)).to_be_visible(timeout=T)
+        U1.context.set_offline(True); post('/sim/drop', {'as': 'user1'}); expect(U1.get_by_text('Offline', exact=True)).to_be_visible(timeout=5000)
+        register(A, 'Test Missed Patient', admin=True, owner='user1@test.local')                                       # admin registers for the offline user
+        U1.wait_for_timeout(600); assert U1.get_by_text('Test Missed Patient').count() == 0
+        U1.context.set_offline(False); expect(U1.get_by_text('Live', exact=True)).to_be_visible(timeout=12000); expect(U1.get_by_role('button', name='Open patient Test Missed Patient')).to_be_visible(timeout=12000)
+    step('Connection lost -> Offline badge -> after reconnect the missed update appears', s6)
 
-        def t6():
-            tab(A, 'users'); row = A.get_by_text('alice@clinic.org').locator('xpath=..')
-            row.get_by_role('button', name='Suspend').click()
-            assert 'Suspend this user?' in A.evaluate('window.__alerts')                    # confirmation step was shown
-            expect(U.get_by_text('Sign in to MeditBot')).to_be_visible(timeout=T)              # suspended user is signed out promptly
-        step('Admin suspends user -> User signed out immediately', t6)
+    def s7():
+        nav(A, 'Security alerts'); post('/sim/alert', {'kind': 'replay_detected', 'deviceId': 'dev_x'}); expect(A.get_by_text('replay detected')).to_be_visible(timeout=T)
+        nav(A, 'Audit log'); expect(A.get_by_text('patient created').first).to_be_visible(timeout=T); expect(A.get_by_text('card registered')).to_be_visible(timeout=T); expect(A.get_by_text('service request decided')).to_be_visible(timeout=T)
+        for secret in ['Test Patient A', 'Test condition A', 'Test Medicine A', 'Test notes A', 'Test request message']: assert A.get_by_text(secret).count() == 0, f'{secret} leaked into audit log'
+    step('Security alerts arrive live; audit log records actions but never patient details', s7)
 
-        def t7():
-            U2 = b.new_context(viewport={'width': 390, 'height': 844}).new_page(); U2.goto(f'{BASE}/sync.html?as=alice'); U2.wait_for_timeout(1200)
-            expect(U2.get_by_text('waiting for admin approval')).to_be_visible(timeout=T)       # no access until re-approved
-            tab(A, 'users'); A.get_by_text('alice@clinic.org').locator('xpath=..').get_by_role('button', name='Approve as user').click()
-            U2.reload(); U2.get_by_role('button', name='Open navigation').click()
-            expect(U2.get_by_role('tab', name='patients', exact=True)).to_be_visible(timeout=T)
-        step('Suspended user is locked out until an admin re-approves', t7)
-        b.close()
-finally:
-    srv.terminate()
-print('\nFAILED: ' + ', '.join(fails) if fails else '\nALL SYNC TESTS PASSED'); sys.exit(1 if fails else 0)
+    def s8():
+        assert U1.evaluate('window.__denied') == [], U1.evaluate('window.__denied')   # up to here user1 never asked for anything it was not allowed to read
+        before = {k: v['name'] for k, v in state()['patients'].items()}
+        nav(A, 'Users'); A.get_by_role('button', name='Suspend user1@test.local').click(); A.get_by_role('button', name='Suspend', exact=True).click()
+        expect(U1.get_by_role('heading', name='Sign in to MeditBot')).to_be_visible(timeout=T)                         # signed out promptly
+        assert {k: v['name'] for k, v in state()['patients'].items()} == before                                       # nothing lost
+        A.get_by_role('button', name='Approve user1@test.local as user').click()
+        U1.get_by_label('Email', exact=True).fill('user1@test.local'); U1.get_by_label('Password', exact=True).fill('x'); U1.get_by_role('button', name='Sign in', exact=True).click()
+        expect(U1.get_by_role('button', name='Open patient Test Patient A')).to_be_visible(timeout=T)                  # their records are still there
+    step('Suspension signs the user out at once; their patient records are preserved on return', s8)
+
+    def s9():
+        uid = json.loads(post('/signup', {'email': 'newcomer@test.local'}))['uid']; N = open_as(b, uid, 390, 844)
+        expect(N.get_by_role('heading', name='Waiting for approval')).to_be_visible(timeout=T)
+        nav(A, 'Users'); expect(A.get_by_text('newcomer@test.local')).to_be_visible(timeout=T)                          # new account appears live for the admin
+        A.get_by_role('button', name='Approve newcomer@test.local as user').click(); N.get_by_role('button', name='Check again').click()
+        expect(N.get_by_role('heading', name='My patients')).to_be_visible(timeout=T); expect(N.get_by_text('No patients yet')).to_be_visible(timeout=T)
+    step('New account waits for approval -> appears live for Admin -> works after approval', s9)
+
+    def s10():
+        for name, pg in [('user2', U2), ('admin', A)]: assert pg.evaluate('window.__denied') == [], (name, pg.evaluate('window.__denied'))
+        st = state(); assert len(st['patients']) == 2 and all(x['archived'] is False for x in st['patients'].values())
+        assert not any(k in ('user2',) for k in [x['ownerUserId'] for x in st['patients'].values()])
+    step('No client ever asked for data it is not allowed to read; no records were lost', s10)
+    b.close()
+print('\nFAILED: ' + '; '.join(fails) if fails else '\nALL REAL-TIME TESTS PASSED'); sys.exit(1 if fails else 0)

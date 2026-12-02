@@ -1,133 +1,149 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { SafeAreaView, View, Text, TextInput, Pressable, Alert, AppState, useWindowDimensions } from 'react-native';
+import { View, ScrollView, AppState } from 'react-native';
 import JailMonkey from 'jail-monkey';
 import FlagSecure from 'react-native-flag-secure-android';
-import { initSecurity, onAuth, signIn, signOut, resetPassword, claims, call } from './data/firebase';
-import { useQuery, useDoc, patientsQuery, useConnection } from './data/live';
-import { user as UT, admin as AT } from './ui/theme';
-import { ActionButton, LiveBadge } from './ui/Parts';
-import { Patients, Scan, Devices } from './screens/UserScreens';
-import { Approvals, Alerts, Audit, Users, AdminDevices } from './screens/AdminScreens';
+import { initSecurity, onAuth, signIn, signUp, signOut, resetPassword, claims, call, reauthenticate, setReauthHandler } from './data/firebase';
+import { useQuery, useDoc, useConnection, pendingApprovalsQuery, pendingRequestsQuery } from './data/live';
+import { explain } from './data/errors';
+import { MODES, C } from './ui/theme';
+import { Backdrop, Logo, Card, Txt, Field, Button, Banner } from './ui/Parts';
+import { FeedbackProvider, useFeedback } from './ui/Feedback';
+import { Shell, NAV } from './ui/Shell';
+import { PatientsScreen, PatientDetail, PatientForm } from './screens/Patients';
+import { ScanScreen } from './screens/Scan';
+import { RequestsScreen } from './screens/Requests';
+import { UserDevices, AdminDevices } from './screens/Devices';
+import { Approvals, Users, Alerts, Audit } from './screens/Admin';
 
 const IDLE = { user: 15 * 60_000, admin: 5 * 60_000 }; // inactivity auto-logout
-const NAV = {
-  patients: { label: 'Patients', icon: 'P' },
-  scan: { label: 'Scan & register', icon: 'R' },
-  approvals: { label: 'Approvals', icon: 'A' },
-  users: { label: 'Users', icon: 'U' },
-  devices: { label: 'Devices', icon: 'D' },
-  alerts: { label: 'Alerts', icon: '!' },
-  audit: { label: 'Audit log', icon: 'L' },
-};
 
 export default function App() {
-  const [ready, setReady] = useState(false); const [me, setMe] = useState(null); const [tab, setTab] = useState('patients');
-  const [sel, setSel] = useState(null); const [menuOpen, setMenuOpen] = useState(false); const idle = useRef(Date.now());
-  const { width } = useWindowDimensions(); const wide = width >= 980;
-  useEffect(() => setMenuOpen(wide), [wide]);
-  useEffect(() => { initSecurity().then(() => setReady(true)); FlagSecure?.activate?.(); }, []);   // blocks screenshots / app-switcher previews (Android)
-  useEffect(() => onAuth(async (u) => {
+  const [ready, setReady] = useState(false); const [me, setMe] = useState(null); const userRef = useRef(null);
+  useEffect(() => { initSecurity().then(() => setReady(true)); FlagSecure?.activate?.(); }, []); // blocks screenshots / app-switcher previews (Android)
+  const resolve = async (u) => {
+    userRef.current = u;
     if (!u) return setMe(null);
-    if (!u.emailVerified) { await u.sendEmailVerification().catch(() => {}); return setMe({ state: 'verify' }); }
+    if (!u.emailVerified) return setMe({ state: 'verify' });
     await call('ensureProfile', {}).catch(() => {});
     const c = await claims(true);
     if (c.role === 'admin' && !c.firebase?.sign_in_second_factor) return setMe({ state: 'mfa' });
     if (c.role !== 'user' && c.role !== 'admin') return setMe({ state: 'pending' });
-    setMe({ state: 'ok', uid: u.uid, role: c.role });
-  }), [ready]);
-  useEffect(() => { // idle timer + app lock when backgrounded for too long
-    if (me?.state !== 'ok') return; const lim = IDLE[me.role];
+    setMe({ state: 'ok', uid: u.uid, email: u.email, role: c.role });
+  };
+  useEffect(() => (ready ? onAuth(resolve) : undefined), [ready]);
+  const T = me?.role === 'admin' ? MODES.admin : MODES.user;
+  let body;
+  if (!ready) body = null;
+  else if (!me) body = <Welcome />;
+  else if (me.state !== 'ok') body = <Gate state={me.state} retry={() => resolve(userRef.current)} resend={() => userRef.current?.sendEmailVerification?.()} />;
+  else if (me.role === 'admin' && JailMonkey.isJailBroken()) body = <Gate state="rooted" />;      // Admin refused on rooted/jailbroken devices
+  else body = <Signed me={me} T={T} />;
+  return <FeedbackProvider mode={T}>{body}</FeedbackProvider>;
+}
+
+const TITLES = { patients: null, patient: 'Patient', patientEdit: 'Edit patient', register: 'Register patient', scan: 'Scan card', requests: 'Service requests', approvals: 'Approvals', users: 'Users', devices: 'Devices', alerts: 'Security alerts', audit: 'Audit log' };
+
+function Signed({ me, T }) {
+  const admin = me.role === 'admin'; const { askPassword } = useFeedback();
+  const [route, setRoute] = useState({ key: 'patients', params: {} }); const idle = useRef(Date.now());
+  const go = (key, params = {}) => setRoute({ key, params });
+  const prof = useDoc(`users/${me.uid}`, [me.uid]); const connection = useConnection(prof.fromCache);
+  const a = useQuery(pendingApprovalsQuery, [], { skip: !admin }); const r = useQuery(pendingRequestsQuery, [], { skip: !admin });
+
+  useEffect(() => { // sensitive actions ask for the password once, then retry
+    setReauthHandler(async () => {
+      const pw = await askPassword({ title: 'Confirm it’s you', body: 'This action needs a recent sign-in.' });
+      if (!pw) throw { code: 'cancelled' };
+      try { await reauthenticate(pw); } catch { throw { code: 'reauth-failed' }; }
+    });
+    return () => setReauthHandler(null);
+  }, []);
+  // Live profile: suspension or role change takes effect at once (a revoked ID token alone can linger up to 1 h).
+  useEffect(() => {
+    if (prof.error === 'permission-denied') { signOut(); return; }
+    if (prof.loading || !prof.data) return;
+    if (prof.data.status !== 'active') { signOut(); return; }
+    if (prof.data.role !== me.role) signOut();
+  }, [prof.data?.status, prof.data?.role, prof.error]);
+  useEffect(() => { // idle auto-logout (shorter for admins)
+    const lim = IDLE[me.role];
     const t = setInterval(() => Date.now() - idle.current > lim && signOut(), 15_000);
     const s = AppState.addEventListener('change', (st) => { if (st === 'active' && Date.now() - idle.current > lim) signOut(); idle.current = Date.now(); });
     return () => { clearInterval(t); s.remove(); };
-  }, [me]);
+  }, []);
 
-  // Live profile: suspension / role change takes effect immediately (a revoked ID token alone can linger up to 1 h).
-  const prof = useDoc(me?.uid ? `users/${me.uid}` : 'users/none', [me?.uid]);
-  useEffect(() => {
-    if (me?.state === 'ok' && prof.error === 'permission-denied') { signOut(); return; } // rules cut a suspended user off
-    if (me?.state !== 'ok' || prof.loading || !prof.data) return;
-    if (prof.data.status !== 'active') { signOut(); return; }
-    if (prof.data.role !== me.role) claims(true).then((c) => setMe((m) => ({ ...m, role: c.role }))).catch(() => signOut());
-  }, [prof.data?.status, prof.data?.role, prof.error]);
-
-  if (!ready) return null;
-  if (!me) return <SignIn />;
-  if (me.state !== 'ok') return <Gate state={me.state} />;
-  const T = me.role === 'admin' ? AT : UT;
-  const rooted = JailMonkey.isJailBroken();
-  if (rooted && me.role === 'admin') return <Gate state="rooted" />;     // Admin refused on rooted/jailbroken devices
-  const tabs = me.role === 'admin' ? ['patients', 'scan', 'approvals', 'users', 'devices', 'alerts', 'audit'] : ['patients', 'scan', 'devices'];
-  const screens = { patients: <Patients me={me} T={T} onScan={(p) => { setSel(p); setTab('scan'); }} />, scan: <Scan me={me} T={T} patient={sel} />,
-    devices: me.role === 'admin' ? <AdminDevices T={T} /> : <Devices me={me} T={T} />, approvals: <Approvals T={T} />, users: <Users T={T} />, alerts: <Alerts T={T} />, audit: <Audit T={T} /> };
-  const selectTab = (next) => { setTab(next); if (!wide) setMenuOpen(false); };
+  const p = route.params; const k = admin || ['patients', 'patient', 'register', 'scan', 'requests', 'devices'].includes(route.key) ? route.key : 'patients';
+  const screens = {
+    patients: <PatientsScreen me={me} T={T} go={go} />, patient: <PatientDetail me={me} T={T} go={go} id={p.id} />,
+    register: <PatientForm me={me} T={T} go={go} />, patientEdit: <PatientForm me={me} T={T} go={go} id={p.id} />,
+    scan: <ScanScreen me={me} T={T} go={go} patientId={p.patientId} />, requests: <RequestsScreen me={me} T={T} go={go} patientId={p.patientId} />,
+    devices: admin ? <AdminDevices me={me} T={T} /> : <UserDevices me={me} T={T} />,
+    approvals: <Approvals me={me} T={T} go={go} />, users: <Users me={me} T={T} />, alerts: <Alerts />, audit: <Audit />,
+  };
+  const items = NAV[me.role]; const label = (key) => items.find((i) => i.key === key)?.label;
+  const active = { patient: 'patients', patientEdit: 'patients', register: admin ? 'patients' : 'register' }[k] ?? k;
+  const pending = a.docs.length + r.docs.length;
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: T.bg }} onTouchStart={() => (idle.current = Date.now())}>
-      <Header me={me} T={T} menuOpen={menuOpen} onMenu={() => setMenuOpen((open) => !open)} />
-      <View style={{ flex: 1, flexDirection: 'row' }}>
-        {wide && menuOpen && <Navigation tabs={tabs} tab={tab} T={T} onSelect={selectTab} />}
-        <View style={{ flex: 1, alignItems: 'center', backgroundColor: T.bg }}>
-          <View style={{ flex: 1, width: '100%', maxWidth: 1240 }}>{screens[tab]}</View>
-        </View>
-      </View>
-      {!wide && menuOpen && <View style={{ position: 'absolute', top: 66, left: 0, right: 0, bottom: 0, zIndex: 20, flexDirection: 'row' }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close navigation" onPress={() => setMenuOpen(false)} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(12, 31, 38, 0.42)' }} />
-        <Navigation tabs={tabs} tab={tab} T={T} onSelect={selectTab} />
-      </View>}
-    </SafeAreaView>);
+    <View style={{ flex: 1 }} onStartShouldSetResponderCapture={() => { idle.current = Date.now(); return false; }}>
+      <Shell me={me} T={T} items={items} active={active} badges={{ approvals: pending || undefined }} go={go} connection={connection} onSignOut={signOut} title={TITLES[k] ?? label(k) ?? 'MeditBot'}>
+        <View key={`${k}:${JSON.stringify(p)}`}>{screens[k]}</View>
+      </Shell>
+    </View>);
 }
-function Navigation({ tabs, tab, T, onSelect }) {
-  return <View style={{ width: 252, padding: 16, backgroundColor: T.surface, borderRightWidth: 1, borderColor: T.line, justifyContent: 'space-between' }}>
-    <View>
-      <Text style={{ color: T.mute, fontSize: 11, fontWeight: '700', letterSpacing: 1.2, marginBottom: 14 }}>WORKSPACE</Text>
-      {tabs.map((t) => {
-        const active = tab === t;
-        return <Pressable key={t} accessibilityRole="tab" accessibilityLabel={t} accessibilityState={{ selected: active }} onPress={() => onSelect(t)}
-          style={{ minHeight: 48, paddingHorizontal: 12, marginBottom: 5, borderRadius: 10, flexDirection: 'row', alignItems: 'center', backgroundColor: active ? '#E5F3F2' : 'transparent' }}>
-          <View style={{ width: 28, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? T.accent : '#EEF3F4', marginRight: 11 }}>
-            <Text style={{ color: active ? '#fff' : T.mute, fontWeight: '700', fontSize: 12 }}>{NAV[t].icon}</Text>
+
+function Welcome() {
+  const [mode, setMode] = useState('in'); const [email, setEmail] = useState(''); const [pw, setPw] = useState(''); const [pw2, setPw2] = useState(''); const [err, setErr] = useState(''); const [info, setInfo] = useState('');
+  const up = mode === 'up';
+  const submit = async () => {
+    setErr(''); setInfo('');
+    if (!email.trim() || !pw) return setErr('Enter your email and password.');
+    if (up && pw.length < 12) return setErr('Use at least 12 characters for your password.');
+    if (up && pw !== pw2) return setErr('The two passwords don’t match.');
+    try { await (up ? signUp(email.trim(), pw) : signIn(email.trim(), pw)); }
+    catch { setErr(up ? 'We couldn’t create that account. Check the details and try again.' : 'Email or password is incorrect, or sign-in is temporarily limited.'); }
+  };
+  return (
+    <View style={{ flex: 1, backgroundColor: C.bg }}><Backdrop />
+      <ScrollView contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+        <Card style={{ width: '100%', maxWidth: 440 }} pad={28}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 6 }}><Logo color={MODES.user.accent} size={42} /><View><Txt v="h2">MeditBot</Txt><Txt v="small">Patient & medication care</Txt></View></View>
+          <Txt v="title" accessibilityRole="header" style={{ marginTop: 22, marginBottom: 18, fontSize: 24 }}>{up ? 'Create your account' : 'Sign in to MeditBot'}</Txt>
+          <Field label="Email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" textContentType="username" />
+          <Field label="Password" value={pw} onChangeText={setPw} secure textContentType={up ? 'newPassword' : 'password'} hint={up ? 'At least 12 characters.' : undefined} />
+          {up && <Field label="Confirm password" value={pw2} onChangeText={setPw2} secure />}
+          {!!err && <Banner tone="danger">{err}</Banner>}{!!info && <Banner tone="ok">{info}</Banner>}
+          <Button label={up ? 'Create account' : 'Sign in'} mode={MODES.user} onPress={submit} />
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', marginTop: 12, gap: 8 }}>
+            <Button label={up ? 'I already have an account' : 'Create an account'} variant="secondary" small mode={MODES.user} onPress={async () => { setMode(up ? 'in' : 'up'); setErr(''); }} />
+            {!up && <Button label="Reset password" variant="secondary" small mode={MODES.user} onPress={async () => { await resetPassword(email.trim()); setInfo('If an account exists for that email, a reset link is on its way.'); }} />}
           </View>
-          <Text style={{ color: active ? T.ink : T.mute, fontWeight: active ? '700' : '500', fontSize: 14 }}>{NAV[t].label}</Text>
-        </Pressable>;
-      })}
-    </View>
-    <Text style={{ color: T.mute, fontSize: 12, lineHeight: 18 }}>Patient information is restricted to authorized accounts.</Text>
-  </View>;
+          {up && <Txt v="small" style={{ marginTop: 14 }}>New accounts can’t see anything until a care-team admin approves them.</Txt>}
+        </Card>
+      </ScrollView>
+    </View>);
 }
-function Header({ me, T, menuOpen, onMenu }) {
-  const { fromCache } = useQuery(() => patientsQuery(me.uid, me.role).limit(1), []);
-  return <View style={{ minHeight: 66, backgroundColor: T.surface, paddingHorizontal: 18, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderColor: T.line }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={menuOpen ? 'Close navigation' : 'Open navigation'} onPress={onMenu}
-      style={{ width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#EDF4F5', marginRight: 14 }}>
-      <Text style={{ color: T.ink, fontSize: 21, fontWeight: '600' }}>☰</Text>
-    </Pressable>
-    <View style={{ flex: 1 }}>
-      <Text style={{ color: T.ink, fontSize: 18, fontWeight: '700' }}>{me.role === 'admin' ? 'MeditBot · Admin mode' : 'MeditBot'}</Text>
-      <Text style={{ color: T.mute, fontSize: 12, marginTop: 2 }}>Secure clinical care workspace</Text>
-    </View>
-    <LiveBadge state={useConnection(fromCache)} />
-    <Pressable accessibilityRole="button" onPress={signOut} style={{ minHeight: 42, justifyContent: 'center', paddingHorizontal: 12, marginLeft: 10 }}>
-      <Text style={{ color: T.ink, fontSize: 14, fontWeight: '600' }}>Sign out</Text>
-    </Pressable>
-  </View>;
+
+const MSG = {
+  verify: ['Verify your email', 'We sent you a link. Open it, then sign in again.'],
+  mfa: ['Set up multi-factor sign-in', 'Admin accounts must use multi-factor authentication. Complete the second-factor step to continue.'],
+  pending: ['Waiting for approval', 'Your account is created. A care-team admin must approve it before you can see anything.'],
+  rooted: ['Admin access blocked', 'Admin access is blocked on rooted or jailbroken devices.'],
+};
+function Gate({ state, retry, resend }) {
+  const [t, b] = MSG[state];
+  return (
+    <View style={{ flex: 1, backgroundColor: C.bg }}><Backdrop />
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+        <Card style={{ width: '100%', maxWidth: 460 }} pad={28}>
+          <Logo color={MODES.user.accent} size={42} />
+          <Txt v="title" accessibilityRole="header" style={{ marginTop: 18, fontSize: 24 }}>{t}</Txt>
+          <Txt style={{ marginTop: 8, marginBottom: 20 }}>{b}</Txt>
+          <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
+            {(state === 'pending' || state === 'mfa') && retry && <Button label="Check again" mode={MODES.user} onPress={retry} />}
+            {state === 'verify' && <Button label="Resend email" mode={MODES.user} onPress={async () => resend?.()} />}
+            <Button label="Sign out" variant="secondary" mode={MODES.user} onPress={signOut} />
+          </View>
+        </Card>
+      </View>
+    </View>);
 }
-function SignIn() {
-  const [e, setE] = useState(''); const [p, setP] = useState(''); const [err, setErr] = useState('');
-  return <SafeAreaView style={{ flex: 1, padding: 24, backgroundColor: UT.bg, justifyContent: 'center', alignItems: 'center' }}>
-    <View style={{ width: '100%', maxWidth: 440, padding: 28, backgroundColor: UT.surface, borderRadius: 20, borderWidth: 1, borderColor: UT.line }}>
-      <Text style={{ color: UT.accent, fontSize: 12, fontWeight: '700', letterSpacing: 1.3, marginBottom: 10 }}>SECURE CARE ACCESS</Text>
-      <Text style={{ fontSize: 28, fontWeight: '700', color: UT.ink, marginBottom: 8 }}>Sign in to MeditBot</Text>
-      <Text style={{ color: UT.mute, marginBottom: 22 }}>Your account provides access only to records authorized for your role.</Text>
-      <TextInput placeholder="Email" autoCapitalize="none" keyboardType="email-address" textContentType="username" value={e} onChangeText={setE} style={inputStyle(UT)} />
-      <TextInput placeholder="Password" secureTextEntry textContentType="password" value={p} onChangeText={setP} style={inputStyle(UT)} />
-      {!!err && <Text accessibilityLiveRegion="polite" style={{ color: UT.warn, marginBottom: 8 }}>{err}</Text>}
-      <ActionButton theme={UT} label="Sign in" onPress={async () => { setErr(''); try { await signIn(e.trim(), p); } catch { setErr('Email or password is incorrect, or sign-in is temporarily limited.'); } }} />
-      <Pressable onPress={() => { resetPassword(e.trim()); Alert.alert('If an account exists, a reset email is on its way.'); }} style={{ padding: 14, alignItems: 'center' }}><Text style={{ color: UT.accent, fontWeight: '600' }}>Reset password</Text></Pressable>
-    </View>
-  </SafeAreaView>;
-}
-const inputStyle = (T) => ({ minHeight: 48, borderWidth: 1, borderColor: T.line, borderRadius: 10, paddingHorizontal: 13, paddingVertical: 11, marginBottom: 12, color: T.ink, backgroundColor: '#FBFDFD' });
-const MSG = { verify: 'Check your inbox and verify your email, then sign in again.', mfa: 'Admins must enrol multi-factor authentication. Complete the second-factor step to continue.',
-  pending: 'Your account is waiting for admin approval. You\'ll get access as soon as it\'s approved.', rooted: 'Admin access is blocked on rooted or jailbroken devices.' };
-const Gate = ({ state }) => <SafeAreaView style={{ flex: 1, padding: 24, justifyContent: 'center', backgroundColor: UT.bg }}>
-  <Text style={{ fontSize: 18, color: UT.ink, marginBottom: 16 }}>{MSG[state]}</Text><ActionButton theme={UT} label="Sign out" onPress={signOut} /></SafeAreaView>;

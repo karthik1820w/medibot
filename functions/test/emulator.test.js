@@ -74,8 +74,9 @@ test('rules: pending / suspended accounts (role none) read nothing; devices scop
 });
 test('concurrency: 25 simultaneous registrations of one card -> exactly one winner', async () => {
   await env.withSecurityRulesDisabled(async (c) => {
-    await setDoc(doc(c.firestore(), 'patients/p1'), { ownerUserId: 'alice', name: 'A', archived: false });
-    await setDoc(doc(c.firestore(), 'patients/p9'), { ownerUserId: 'alice', name: 'Z', archived: false });
+    const f = c.firestore();
+    await setDoc(doc(f, 'patients/p1'), { ownerUserId: 'alice', name: 'A', archived: false });
+    await setDoc(doc(f, 'patients/p9'), { ownerUserId: 'alice', name: 'Z', archived: false });
   });
   const variants = ['04:A3:2B:1C', '04a32b1c', '04-A3-2B-1C', ' 04A32B1C '];
   const r = await Promise.allSettled(Array.from({ length: 25 }, (_, i) =>
@@ -85,8 +86,9 @@ test('concurrency: 25 simultaneous registrations of one card -> exactly one winn
 });
 test('duplicate hides other owner\'s patient name', async () => {
   await env.withSecurityRulesDisabled(async (c) => {
-    await setDoc(doc(c.firestore(), 'patients/p1'), { ownerUserId: 'alice', name: 'Secret Name', archived: false });
-    await setDoc(doc(c.firestore(), 'patients/p2'), { ownerUserId: 'bob', name: 'B', archived: false });
+    const f = c.firestore();
+    await setDoc(doc(f, 'patients/p1'), { ownerUserId: 'alice', name: 'Secret Name', archived: false });
+    await setDoc(doc(f, 'patients/p2'), { ownerUserId: 'bob', name: 'B', archived: false });
   });
   await registerCard(db, { rawUid: '04A32B1C', patientId: 'p1', actor: { uid: 'alice', role: 'user' }, requireApproval: false });
   await assert.rejects(registerCard(db, { rawUid: '04a32b1c', patientId: 'p2', actor: { uid: 'bob', role: 'user' }, requireApproval: false }),
@@ -109,4 +111,29 @@ test('replay: nonce document can be created only once', async () => {
   const ref = db.doc('deviceNonces/dev_1_aabbccddeeff0011');
   await ref.create({ ok: 1 });
   await assert.rejects(ref.create({ ok: 1 }));
+});
+
+const P = require('../src/lib/patient');
+test('rules: service requests and revisions are scoped (owner/requester or admin)', async () => {
+  await seed();
+  await env.withSecurityRulesDisabled(async (c) => {
+    const f = c.firestore();
+    await setDoc(doc(f, 'serviceRequests/r1'), { requestedBy: 'alice', patientId: 'p1', status: 'pending' });
+    await setDoc(doc(f, 'patients/p1/revisions/v1'), { name: 'old' });
+  });
+  await assertSucceeds(getDoc(doc(ctx('alice', 'user'), 'serviceRequests/r1')));
+  await assertFails(getDoc(doc(ctx('bob', 'user'), 'serviceRequests/r1')));
+  await assertSucceeds(getDoc(doc(ctx('root', 'admin'), 'serviceRequests/r1')));
+  await assertFails(getDoc(doc(ctx('alice', 'user'), 'patients/p1/revisions/v1')));      // history is admin-only
+  await assertSucceeds(getDoc(doc(ctx('root', 'admin'), 'patients/p1/revisions/v1')));
+  await assertFails(setDoc(doc(ctx('root', 'admin'), 'serviceRequests/r2'), { status: 'approved' }));
+});
+test('patient ID collision is retried; update keeps the previous version as history', async () => {
+  await db.doc('patientCodes/MB-AAAA-AAAA').set({ patientId: 'x' });
+  const codes = ['MB-AAAA-AAAA', 'MB-BBBB-BBBB']; let i = 0;
+  const out = await P.createPatient(db, { actorUid: 'u', ownerUserId: 'alice', fields: { name: 'T', nameLower: 't', condition: '', medications: [], notes: '' }, codeGen: () => codes[i++] });
+  assert.strictEqual(out.code, 'MB-BBBB-BBBB');
+  await P.updatePatient(db, { patientId: out.id, expectedVersion: 1, actorUid: 'root', fields: { name: 'T2', nameLower: 't2', condition: 'c', medications: [], notes: '' } });
+  const rev = await db.doc(`patients/${out.id}/revisions/v1`).get(); assert.strictEqual(rev.data().name, 'T');
+  await assert.rejects(P.updatePatient(db, { patientId: out.id, expectedVersion: 1, actorUid: 'root', fields: {} }), (e) => e.code === 'aborted');
 });

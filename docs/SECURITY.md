@@ -41,3 +41,11 @@
 - Multi-factor enrolment UI and re-auth prompt dialogs are stubs; the server enforces both.
 - Patient names are readable by admins and owners; "optional identifier/notes" are stored in the patient doc. Avoid medical detail.
 - Emulator tests and the app were not executed in this environment (no Firebase CLI/Java/device); only unit tests were run.
+
+## Patient data (conditions, prescriptions)
+* **Who reads it:** the registering user and admins only. Rules require the owner constraint on every user query (the app's queries are tested to comply: no denied listeners).
+* **Who writes it:** only Cloud Functions. Users register; only admins edit or archive. Inputs are schema-validated and length-limited on the server.
+* **Preserved:** edits and archives first copy the old record to `patients/{id}/revisions` (append-only, admin-only). There is no client delete. Enable PITR, delete protection and scheduled backups (see README).
+* **Never in logs or alerts:** names, conditions, medicines, notes and request text. The audit log holds actor, action, target ID only (tested).
+* **Unique patient ID:** `patientCodes/{code}` is created in the same transaction as the patient, so two patients can never share an ID.
+* **Not covered:** application-level field encryption, data-subject requests/consent workflows, and regulatory certification. Get a compliance review before real patient use.
