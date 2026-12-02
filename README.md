@@ -11,6 +11,7 @@ App (Admin / User)  --callables (App Check + role claim + MFA)-->  Cloud Functio
 ESP32 --HTTPS/TLS + HMAC(ts, nonce, body)--> deviceIngest / devicePair -------+
 ```
 * Clients can only READ Firestore. Every write is a Cloud Function that checks role, ownership, schema and version.
+* Patient condition and prescription fields are saved through `savePatient`; Firestore rules limit record reads to its owner or an authorized admin. Audit entries never include these health details.
 * Scan flow: User taps Scan -> `startScanSession` -> ESP32 posts UID -> session `uid_received` (UID received, NOT saved)
   -> User confirms -> `confirmCardRegistration` runs an atomic transaction (UID = document ID) -> `confirmedByBackend`.
 
@@ -18,7 +19,7 @@ ESP32 --HTTPS/TLS + HMAC(ts, nonce, body)--> deviceIngest / devicePair -------+
 | Collection | Key fields | Client access |
 |---|---|---|
 | users/{uid} | email, role(none/user/admin), status(pending/active/suspended/deleted), version | self or admin read |
-| patients/{id} | name, nameLower, identifier?, notes?, ownerUserId, archived, version, createdBy/At, updatedBy/At | owner or admin read |
+| patients/{id} | name, nameLower, condition?, prescription?, identifier?, notes?, ownerUserId, archived, version, createdBy/At, updatedBy/At | owner or admin read |
 | cardRegistrations/{NORMALIZED_UID} | patientId, ownerUserId, status(pending/active/inactive/rejected), version, audit fields, confirmedByBackend | owner or admin read |
 | scanSessions/{id} | patientId, deviceId, requestedBy, status(waiting/uid_received/confirmed/duplicate/failed), uid, expiresAt (TTL purge) | owner/admin read |
 | devices/{id} | name, status(active/revoked/rekey_required), keyVersion, assignedUserIds, lastSeenAt, fw, rssi (no secrets) | admin or assigned user read |
@@ -62,7 +63,7 @@ Swap transports (e.g. BLE for provisioning only) via `app/src/transport/DeviceTr
 * `npm run test:emu` (needs Firebase CLI + Java): rules (cross-user leak, no client writes, admin needs MFA, suspended/pending denied), privilege checks, **25-way concurrent registration yields one winner**, duplicate name hiding, approval reservation, stale-version refusal, nonce replay.
 
 ## UI tests and screenshots (no phone needed)
-`cd preview && npm ci && npm run uitest` runs 19 behaviour checks on the real app code in headless Chromium (react-native-web,
+`cd preview && npm ci && npm run uitest` runs 25 behaviour checks on the real app code in headless Chromium (react-native-web,
 Firebase replaced by fixtures). `npm run shots` regenerates `screenshots/`. `node --test app/test/errors.test.mjs` tests error mapping.
 These do not replace on-device tests (Play Integrity, Keychain, FLAG_SECURE, real Firebase).
 
@@ -91,10 +92,16 @@ Note: these tests use a stand-in server with the same rules; Firestore's own pus
 | Type | Endpoint | Caller | Needs |
 |---|---|---|---|
 | callable | `ensureProfile` | any verified user | App Check |
-| callable | `savePatient`, `archivePatient`, `startScanSession`, `confirmCardRegistration`, `deactivateCard`, `reassignCardFn` | user or admin | App Check, role, active account |
+| callable | `savePatient`, `startScanSession`, `confirmCardRegistration`, `deactivateCard`, `reassignCardFn` | user or admin | App Check, role, active account |
+| callable (admin only, re-auth <5 min) | `archivePatient` | admin | App Check, MFA, recent sign-in |
 | callable (admin only, re-auth <5 min) | `setUserAccess`, `forceSignOut`, `deleteUser`, `reassignPatientOwner`, `decideApproval`, `createPairingCode`, `revokeDevice`, `updateDevice` | admin | App Check, MFA, recent sign-in |
 | HTTPS | `POST /devicePair` | ESP32 once | single-use pairing code |
 | HTTPS | `POST /deviceIngest` | ESP32 | TLS + HMAC + timestamp + nonce |
 
 **Tooling:** Node 20, Firebase CLI, Java 11+ (emulators), Android Studio / Xcode (dev build), Arduino-ESP32 core 2.x with the MFRC522 library.
 No third-party paid APIs are used; everything runs on Firebase.
+
+## CI
+`.github/workflows/ci.yml` runs: secret scan, backend audit (production deps) + unit tests, Firestore emulator tests (Java 21),
+app install + audit + unit test (`npm ci --ignore-scripts --legacy-peer-deps`), and the browser UI + two-client sync tests.
+Windows note: run `python` (not `python3`) and run each command from the folder named in this README (`functions`, `app`, `preview`).

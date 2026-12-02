@@ -7,7 +7,9 @@ for (const [entry, out, fb] of [['entry.js', 'bundle.js', 'firebase.js'], ['entr
   entryPoints: [path.join(here, entry)], bundle: true, outfile: path.join(here, 'dist', out),
   loader: { '.js': 'jsx' }, nodePaths: [path.join(here, 'node_modules')], logLevel: 'error',
   define: { __DEV__: 'true', 'process.env.NODE_ENV': '"development"', 'process.env.USE_EMULATOR': '""' },
-  alias: { 'react-native': 'react-native-web' },
+  // One copy of React only: if app/node_modules exists (after `npm install` in app/), app/src would otherwise
+  // resolve its own React while react-dom uses ours, which breaks hooks ("Invalid hook call").
+  alias: { 'react-native': path.join(here, 'node_modules/react-native-web'), react: path.join(here, 'node_modules/react'), 'react-dom': path.join(here, 'node_modules/react-dom') },
   plugins: [{ name: 'mocks', setup(b) {
     b.onResolve({ filter: /.*/ }, (a) => {
       if (swap[a.path]) return { path: swap[a.path] };

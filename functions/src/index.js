@@ -101,11 +101,15 @@ const patientSchema = z.object({
   name: z.string().trim().min(1).max(80),
   identifier: z.string().trim().max(40).optional(),
   notes: z.string().trim().max(500).optional(),
+  condition: z.string().trim().max(1000).optional(),
+  prescription: z.string().trim().max(1000).optional(),
 });
 exports.savePatient = onCall(OPTS, async (req) => {
   const me = await guard(req, { name: 'savePatient' });
   const d = parse(patientSchema, req.data);
   const fields = { name: d.name, nameLower: d.name.toLowerCase(), identifier: d.identifier ?? null, notes: d.notes ?? null };
+  if (!d.patientId || d.condition !== undefined) fields.condition = d.condition ?? null;
+  if (!d.patientId || d.prescription !== undefined) fields.prescription = d.prescription ?? null;
   if (!d.patientId) {
     const ref = db.collection('patients').doc();
     await ref.set({ ...fields, ownerUserId: me.uid, archived: false, version: 1, createdBy: me.uid, createdAt: FieldValue.serverTimestamp(), updatedBy: me.uid, updatedAt: FieldValue.serverTimestamp() });
@@ -127,13 +131,12 @@ exports.savePatient = onCall(OPTS, async (req) => {
 });
 
 exports.archivePatient = onCall(OPTS, async (req) => {
-  const me = await guard(req, { name: 'archivePatient' });
+  const me = await guard(req, { admin: true, recent: true, name: 'archivePatient' });
   const d = parse(z.object({ patientId: id, expectedVersion: z.number().int().min(1) }), req.data);
   const ref = db.doc(`patients/${d.patientId}`);
   await db.runTransaction(async (tx) => {
     const s = await tx.get(ref);
     if (!s.exists) throw new HttpsError('not-found', 'Patient not found.');
-    if (me.role !== 'admin' && s.data().ownerUserId !== me.uid) throw new HttpsError('permission-denied', 'Not allowed.');
     if (s.data().version !== d.expectedVersion) throw new HttpsError('aborted', 'This record changed. Review and retry.');
     tx.update(ref, { archived: true, version: s.data().version + 1, updatedBy: me.uid, updatedAt: FieldValue.serverTimestamp() });
   });

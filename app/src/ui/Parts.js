@@ -4,7 +4,7 @@ const dot = { live: '#1E7A4F', reconnecting: '#8A5A00', offline: '#B3261E' };
 export const LiveBadge = ({ state }) => (
   <View accessibilityLabel={`Connection ${state}`} style={{ flexDirection: 'row', alignItems: 'center' }}>
     <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: dot[state], marginRight: 6 }} />
-    <Text style={{ color: '#fff' }}>{{ live: 'Live', reconnecting: 'Reconnecting…', offline: 'Offline' }[state]}</Text>
+    <Text style={{ color: '#405A62', fontSize: 13, fontWeight: '600' }}>{{ live: 'Live', reconnecting: 'Reconnecting…', offline: 'Offline' }[state]}</Text>
   </View>
 );
 // Blocks double taps while the request is in flight; shows progress.

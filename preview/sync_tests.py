@@ -1,14 +1,17 @@
 """Two real app clients (User = alice, Admin = root) against one shared live store. Asserts real-time propagation
 with no reloads. Run: python3 sync_tests.py  (starts syncserver.mjs itself)."""
-import json, re, subprocess, sys, time, urllib.request, pathlib
+import json, os, re, socket, subprocess, sys, time, urllib.request, pathlib
 from playwright.sync_api import sync_playwright, expect
-BASE = 'http://127.0.0.1:4173'; HERE = pathlib.Path(__file__).parent; fails = []
-srv = subprocess.Popen(['node', 'syncserver.mjs'], cwd=HERE, stdout=subprocess.DEVNULL); time.sleep(1.2)
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1', 0)); PORT = sock.getsockname()[1]
+BASE = f'http://127.0.0.1:{PORT}'; HERE = pathlib.Path(__file__).parent; fails = []
+server_env = os.environ.copy(); server_env['PORT'] = str(PORT)
+srv = subprocess.Popen(['node', 'syncserver.mjs'], cwd=HERE, stdout=subprocess.DEVNULL, env=server_env); time.sleep(1.2)
 post = lambda path, body=None: urllib.request.urlopen(urllib.request.Request(BASE + path, data=json.dumps(body or {}).encode(), method='POST')).read()
 def step(name, fn):
     t = time.time()
     try: fn(); print(f'PASS {name}  ({time.time()-t:.1f}s)')
-    except Exception as e: fails.append(name); print(f'FAIL {name}: ' + (str(e).strip().splitlines() or [repr(e)])[0][:200])
+    except Exception as e: fails.append(name); print(f'FAIL {name}: ' + ascii(str(e).strip().splitlines()[0] if str(e).strip() else repr(e))[:200])
 try:
     post('/sim/reset')
     with sync_playwright() as p:
@@ -17,19 +20,23 @@ try:
         ctx_u = b.new_context(viewport={'width': 390, 'height': 844}); ctx_u.add_init_script('window.__TICK_MS=1000'); U = ctx_u.new_page()
         ctx_a = b.new_context(viewport={'width': 390, 'height': 844}); ctx_a.add_init_script('window.__TICK_MS=1000'); A = ctx_a.new_page()
         U.goto(f'{BASE}/sync.html?as=alice'); A.goto(f'{BASE}/sync.html?as=root'); U.wait_for_timeout(800)
-        tab = lambda pg, n: pg.get_by_role('tab', name=n, exact=True).click()
+        def tab(pg, n):
+            target = pg.get_by_role('tab', name=n, exact=True)
+            if not target.count():
+                pg.get_by_role('button', name='Open navigation').click()
+            pg.get_by_role('tab', name=n, exact=True).click()
         T = 3000  # propagation budget (ms)
 
         def t1():
             expect(A.get_by_text('Margaret Okafor')).to_be_visible(timeout=T); expect(A.get_by_text('Priya Nair')).to_be_visible(timeout=T)
             assert U.get_by_text('Priya Nair').count() == 0
-            U.get_by_placeholder('New patient name').fill('Live Patient'); U.get_by_role('button', name='Add patient').click()
+            U.get_by_role('textbox', name='New patient name').fill('Live Patient'); U.get_by_role('button', name='Save patient record').click()
             expect(A.get_by_text('Live Patient')).to_be_visible(timeout=T)           # admin sees user's new patient, no refresh
         step('User adds a patient -> Admin sees it live', t1)
 
         def t2():
             tab(A, 'approvals'); expect(A.get_by_text('Nothing waiting for approval.')).to_be_visible(timeout=T)
-            U.get_by_role('button', name='Scan card').first.click(); U.wait_for_timeout(300); U.get_by_role('button', name='Start scan').click()
+            U.get_by_role('button', name='Scan / register card').first.click(); U.wait_for_timeout(300); U.get_by_role('button', name='Start scan').click()
             expect(U.get_by_text('Hold the card to the reader')).to_be_visible(timeout=T)
             post('/sim/uid', {'deviceId': 'dev_1', 'uid': 'ZZ-not-hex'}); U.wait_for_timeout(400)
             assert U.get_by_text('not saved yet').count() == 0                         # malformed UID ignored
@@ -60,8 +67,15 @@ try:
         step('Device offline/online reflected in both interfaces', t4)
 
         def t4b():
-            post('/sim/heartbeat', {'deviceId': 'dev_1', 'ageSec': 200}); U.wait_for_timeout(1500); tab(U, 'patients')
-            tab(U, 'scan'); expect(U.get_by_text('No reader is online')).to_be_visible(timeout=T)   # scanning unavailable when offline
+            post('/sim/heartbeat', {'deviceId': 'dev_1', 'ageSec': 200}); tab(U, 'devices')
+            expect(U.get_by_text(re.compile(r'Ward A reader: offline'))).to_be_visible(timeout=9000)
+            tab(U, 'patients')
+            tab(U, 'scan')
+            U.wait_for_function("() => document.body.innerText.includes('No reader is online')", timeout=9000)
+            body = U.locator('body').inner_text()
+            assert 'No reader is online' in body, f'Offline guidance missing from scan screen: {body!r}'
+            start_buttons = U.get_by_role('button', name='Start scan').count()
+            assert start_buttons == 0, f'Scan unexpectedly available while reader is offline: {start_buttons}'
             post('/sim/heartbeat', {'deviceId': 'dev_1'})
         step('Scan blocked with guidance while reader is offline', t4b)
 
@@ -87,7 +101,8 @@ try:
             U2 = b.new_context(viewport={'width': 390, 'height': 844}).new_page(); U2.goto(f'{BASE}/sync.html?as=alice'); U2.wait_for_timeout(1200)
             expect(U2.get_by_text('waiting for admin approval')).to_be_visible(timeout=T)       # no access until re-approved
             tab(A, 'users'); A.get_by_text('alice@clinic.org').locator('xpath=..').get_by_role('button', name='Approve as user').click()
-            U2.reload(); expect(U2.get_by_role('tab', name='patients', exact=True)).to_be_visible(timeout=T)
+            U2.reload(); U2.get_by_role('button', name='Open navigation').click()
+            expect(U2.get_by_role('tab', name='patients', exact=True)).to_be_visible(timeout=T)
         step('Suspended user is locked out until an admin re-approves', t7)
         b.close()
 finally:

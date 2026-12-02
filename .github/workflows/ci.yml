@@ -1,15 +1,55 @@
 name: ci
 on: [push, pull_request]
 jobs:
-  test-and-scan:
+  secrets:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
       - uses: gitleaks/gitleaks-action@v2          # secret scanning
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
-      - run: cd functions && npm ci && npm run audit && npm run test:unit
-      - run: npm i -g firebase-tools && cd functions && npm run test:emu   # rules + concurrency + escalation
-      - run: cd app && npm ci && npm audit --audit-level=high
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: cd functions && npm ci
+      - run: cd functions && npm run audit        # production dependencies only; dev/test tooling is never deployed
+      - run: cd functions && npm run test:unit
+
+  emulator-tests:                                  # rules, privilege checks, concurrency, replay
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: cd functions && npm ci
+      - run: npm i -g firebase-tools@13.29.1
+      - run: cd functions && npm run test:emu
+
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: cd app && npm ci --ignore-scripts --legacy-peer-deps
+      - run: cd app && npm audit --omit=dev --audit-level=high
+      - run: node --test app/test/errors.test.mjs
+
+  ui-and-sync-tests:                               # real app code in Chromium, two-client real-time sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install playwright pillow && python -m playwright install --with-deps chromium
+      - run: cd preview && npm ci && node build.mjs
+      - run: cd preview && python ui_tests.py
+      - run: cd preview && python sync_tests.py
