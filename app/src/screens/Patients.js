@@ -28,7 +28,9 @@ function PatientCard({ p, T, admin, owners, onOpen }) {
 export function PatientsScreen({ me, T, go }) {
   const { width } = useWindowDimensions(); const cols = width >= BP.wide ? 3 : width >= BP.tablet ? 2 : 1;
   const admin = me.role === 'admin';
-  const { docs, loading, error } = useQuery(() => patientsQuery(me.uid, me.role), [me.uid, me.role]);
+  const { docs: allDocs, loading, error } = useQuery(() => patientsQuery(me.uid, me.role), [me.uid, me.role]);
+  // A patient account represents one person. Keep the user view singular even if old data contains duplicates.
+  const docs = admin ? allDocs : allDocs.slice(0, 1);
   const owners = useUsersMap(admin);
   const [q, setQ] = useState(''); const [showArchived, setShowArchived] = useState(false);
   const needle = q.trim().toLowerCase();
@@ -36,17 +38,17 @@ export function PatientsScreen({ me, T, go }) {
     .filter((p) => !needle || [p.name, p.patientCode, p.condition].some((v) => (v ?? '').toLowerCase().includes(needle))).sort(byName);
   return (
     <View>
-      <PageTitle title={admin ? 'All patients' : 'My patients'} subtitle={admin ? 'Every registered patient, updated live.' : 'Only patients you registered are shown here.'}
-        right={<Button label={admin ? 'Add patient' : 'Register patient'} mode={T} onPress={() => go('register')} />} />
+      <PageTitle title={admin ? 'All patients' : 'My profile'} subtitle={admin ? 'Every registered patient, updated live.' : 'Your personal and medical information.'}
+        right={admin ? <Button label="Add patient" mode={T} onPress={() => go('register')} /> : null} />
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-start' }}>
-        <Field label="Search" value={q} onChangeText={setQ} placeholder="Name, patient ID or condition" style={{ flexGrow: 1, minWidth: 220, marginBottom: 6 }} />
+        {admin && <Field label="Search" value={q} onChangeText={setQ} placeholder="Name, patient ID or condition" style={{ flexGrow: 1, minWidth: 220, marginBottom: 6 }} />}
         {admin && <View style={{ paddingTop: 24 }}><Chip mode={T} label={showArchived ? 'Showing archived' : 'Show archived'} selected={showArchived} onPress={() => setShowArchived((v) => !v)} /></View>}
       </View>
       {!!error && <Banner tone="danger">{explain(error)}</Banner>}
       {loading ? <Txt v="small">Loading…</Txt> : list.length === 0 ? (
-        <Empty title={needle ? 'No matches' : showArchived ? 'No archived patients' : 'No patients yet'}
-          body={needle ? 'Try a different name, ID or condition.' : 'Registered patients appear here instantly.'}
-          action={!needle && !showArchived ? <Button label={admin ? 'Add the first patient' : 'Register a patient'} mode={T} onPress={() => go('register')} /> : null} />
+        <Empty title={needle ? 'No matches' : showArchived ? 'No archived patients' : admin ? 'No patients yet' : 'Set up your profile'}
+          body={needle ? 'Try a different name, ID or condition.' : admin ? 'Registered patients appear here instantly.' : 'Add your details to create your personal profile.'}
+          action={!needle && !showArchived ? <Button label={admin ? 'Add the first patient' : 'Set up my profile'} mode={T} onPress={() => go(admin ? 'register' : 'patientEdit')} /> : null} />
       ) : (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -8 }}>
           {list.map((p) => <View key={p.id} style={{ width: `${100 / cols}%`, padding: 8 }}><PatientCard p={p} T={T} admin={admin} owners={owners} onOpen={() => go('patient', { id: p.id })} /></View>)}
@@ -77,7 +79,7 @@ export function PatientDetail({ me, T, go, id }) {
         right={<>
           {!p.archived && <Button label="Register card" mode={T} onPress={() => go('scan', { patientId: p.id })} />}
           {!p.archived && <Button label="Request service" variant="secondary" mode={T} onPress={() => go('requests', { patientId: p.id })} />}
-          {admin && !p.archived && <Button label="Edit" variant="secondary" mode={T} onPress={() => go('patientEdit', { id: p.id })} />}
+          {!p.archived && <Button label={admin ? 'Edit' : 'Edit my profile'} variant="secondary" mode={T} onPress={() => go('patientEdit', { id: p.id })} />}
           {admin && !p.archived && <Button label="Archive" variant="dangerGhost" mode={T} onPress={archive} />}
         </>} />
       {p.archived && <Banner tone="warn">This patient is archived. The record is preserved.</Banner>}
@@ -129,10 +131,14 @@ export function PatientDetail({ me, T, go, id }) {
 const blankMed = () => ({ k: Math.random().toString(36).slice(2), name: '', dosage: '', frequency: '', instructions: '' });
 const fromDoc = (p) => ({ name: p.name, condition: p.condition ?? '', notes: p.notes ?? '', meds: (p.medications ?? []).map((m) => ({ ...blankMed(), ...m })) });
 
-// Register (create) or edit (admin only). Entered values are saved exactly as typed (trimmed); nothing is pre-filled.
+// Admin registration and the signed-in patient's own profile editor.
 export function PatientForm({ me, T, go, id }) {
   const admin = me.role === 'admin'; const { notify } = useFeedback(); const edit = !!id;
-  const { data: latest, loading } = useDoc(edit ? `patients/${id}` : null, [id]);
+  const profile = !admin;
+  const { docs: owned } = useQuery(() => profile ? patientsQuery(me.uid, me.role) : null, [me.uid, me.role], { skip: !profile || edit });
+  const profileId = id ?? owned?.[0]?.id;
+  const { data: latest, loading } = useDoc((edit || (profile && profileId)) ? `patients/${profileId}` : null, [profileId]);
+  const creatingProfile = profile && !profileId;
   const users = useUsersMap(admin && !edit);
   const [f, setF] = useState({ name: '', condition: '', notes: '', meds: [] }); const [owner, setOwner] = useState(null);
   const [errs, setErrs] = useState({}); const [banner, setBanner] = useState(null); const [conflict, setConflict] = useState(false); const base = useRef(null);
@@ -148,17 +154,17 @@ export function PatientForm({ me, T, go, id }) {
     setBanner(null); if (!validate()) return;
     const medications = f.meds.filter((m) => m.name.trim()).map(({ name, dosage, frequency, instructions }) => ({ name, dosage, frequency, instructions }));
     const payload = { name: f.name, condition: f.condition, notes: f.notes, medications };
-    if (edit) { payload.patientId = id; payload.expectedVersion = base.current; } else if (owner) payload.ownerUserId = owner;
-    try { const r = await call('savePatient', payload); notify(edit ? 'Patient updated.' : `Patient registered. ID ${r.patientCode}`); go('patient', { id: r.patientId }); }
+    if (edit || (profile && latest)) { payload.patientId = profileId; payload.expectedVersion = base.current; } else if (owner) payload.ownerUserId = owner;
+    try { const r = await call('savePatient', payload); notify(edit || (profile && latest) ? 'Profile updated.' : profile ? 'Profile created.' : `Patient registered. ID ${r.patientCode}`); go('patient', { id: r.patientId }); }
     catch (e) { if (e.code === 'aborted') setConflict(true); else setBanner(explain(e)); }
   };
   const reload = () => { base.current = latest.version; setF(fromDoc(latest)); setConflict(false); setBanner(null); };
-  if (edit && loading) return <Txt v="small">Loading…</Txt>;
-  if (edit && !latest) return <Empty title="Patient not found" action={<Button label="Back" mode={T} onPress={() => go('patients')} />} />;
+  if ((edit || profileId) && loading || (profile && !id && owned.loading)) return <Txt v="small">Loading…</Txt>;
+  if ((edit || profileId) && !latest && !creatingProfile) return <Empty title="Patient not found" action={<Button label="Back" mode={T} onPress={() => go('patients')} />} />;
   const activeUsers = Object.values(users).filter((u) => u.status === 'active').sort((a, b) => a.email.localeCompare(b.email));
   return (
     <View>
-      <PageTitle title={edit ? `Edit ${latest.name}` : admin ? 'Add patient' : 'Register a patient'} subtitle={edit ? `Patient ID ${latest.patientCode}` : 'A unique patient ID is created when you save.'} />
+      <PageTitle title={profile ? (latest ? 'Edit my profile' : 'Set up my profile') : edit ? `Edit ${latest.name}` : 'Add patient'} subtitle={profile ? 'Update your personal and medical information.' : edit ? `Patient ID ${latest.patientCode}` : 'A unique patient ID is created when you save.'} />
       {conflict && <Banner tone="warn">This record changed while you were editing. Review the latest version, then retry. <Txt v="small" onPress={reload} style={{ color: T.accentDark, fontWeight: '700' }}>Load latest values</Txt></Banner>}
       {!!banner && <Banner tone="danger">{banner}</Banner>}
       <View style={{ maxWidth: 760 }}>
@@ -197,8 +203,8 @@ export function PatientForm({ me, T, go, id }) {
               </View></View>)}
         </Card>
         <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
-          <Button label={edit ? 'Save changes' : 'Save patient'} mode={T} onPress={submit} />
-          <Button label="Cancel" variant="secondary" mode={T} onPress={() => go(edit ? 'patient' : 'patients', edit ? { id } : {})} />
+          <Button label={profile ? (latest ? 'Save profile' : 'Create profile') : edit ? 'Save changes' : 'Save patient'} mode={T} onPress={submit} />
+          <Button label="Cancel" variant="secondary" mode={T} onPress={() => go(edit || (profile && latest) ? 'patient' : 'patients', edit || (profile && latest) ? { id: profileId } : {})} />
         </View>
       </View>
     </View>);

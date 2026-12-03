@@ -6,7 +6,7 @@ import { C, BP } from './theme';
 // Sidebar entries (the "keys" of each interface). Admin and User get different menus.
 export const NAV = {
   user: [
-    { key: 'patients', label: 'My patients' }, { key: 'register', label: 'Register patient' }, { key: 'scan', label: 'Scan card' },
+    { key: 'patients', label: 'My profile' }, { key: 'scan', label: 'Scan card' },
     { key: 'requests', label: 'Service requests' }, { key: 'devices', label: 'Devices' }],
   admin: [
     { key: 'patients', label: 'Patients' }, { key: 'scan', label: 'Scan card' }, { key: 'approvals', label: 'Approvals' },

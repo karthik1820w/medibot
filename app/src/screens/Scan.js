@@ -20,7 +20,7 @@ export function ScanScreen({ me, T, go, patientId: initial }) {
     try { const r = await call('confirmCardRegistration', { sessionId: sess }); setMsg({ tone: 'ok', text: r.status === 'pending' ? 'Card saved. It will work once an admin approves it.' : 'Card registered and confirmed.' }); }
     catch (e) { setMsg({ tone: 'danger', text: e.code === 'already-exists' ? (e.details?.existingPatientName ? `This RFID card is already registered to ${e.details.existingPatientName}.` : 'This RFID card is already registered.') : explain(e) }); }
   };
-  if (!pats.loading && patients.length === 0) return <><PageTitle title="Scan card" /><Empty title="Register a patient first" body="A card is linked to a patient, so add one before scanning." action={<Button label={me.role === 'admin' ? 'Add patient' : 'Register patient'} mode={T} onPress={() => go('register')} />} /></>;
+  if (!pats.loading && patients.length === 0) return <><PageTitle title="Scan card" /><Empty title={me.role === 'admin' ? 'Register a patient first' : 'Set up your profile first'} body="A card is linked to a patient profile, so set one up before scanning." action={<Button label={me.role === 'admin' ? 'Add patient' : 'Set up my profile'} mode={T} onPress={() => go(me.role === 'admin' ? 'register' : 'patientEdit')} />} /></>;
   const done = msg?.tone === 'ok' || s?.status === 'duplicate';
   return (
     <View>

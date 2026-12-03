@@ -108,6 +108,10 @@ exports.savePatient = onCall(OPTS, async (req) => {
   const d = parse(savePatientSchema, req.data);
   const fields = P.toStoredFields(d);
   if (!d.patientId) {
+    if (me.role !== 'admin') {
+      const existing = await db.collection('patients').where('ownerUserId', '==', me.uid).limit(1).get();
+      if (!existing.empty) throw new HttpsError('already-exists', 'A profile already exists for this account.');
+    }
     let owner = me.uid;
     if (d.ownerUserId && d.ownerUserId !== me.uid) {
       if (me.role !== 'admin') throw new HttpsError('permission-denied', 'Not allowed.');
@@ -119,8 +123,11 @@ exports.savePatient = onCall(OPTS, async (req) => {
     await audit(db, { type: 'patient_created', actorUid: me.uid, actorRole: me.role, targetType: 'patient', targetId: out.id });
     return { patientId: out.id, patientCode: out.code, version: 1 };
   }
-  if (me.role !== 'admin') throw new HttpsError('permission-denied', 'Only an admin can edit a registered patient. Send a service request instead.');
   if (!d.expectedVersion) throw new HttpsError('invalid-argument', 'Invalid input.');
+  if (me.role !== 'admin') {
+    const patient = await db.doc(`patients/${d.patientId}`).get();
+    if (!patient.exists || patient.data().ownerUserId !== me.uid) throw new HttpsError('not-found', 'Profile not found.');
+  }
   const version = await P.updatePatient(db, { patientId: d.patientId, expectedVersion: d.expectedVersion, actorUid: me.uid, fields });
   await audit(db, { type: 'patient_updated', actorUid: me.uid, actorRole: me.role, targetType: 'patient', targetId: d.patientId });
   return { patientId: d.patientId, version };

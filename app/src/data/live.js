@@ -33,7 +33,7 @@ export function useConnection(fromCache) {
 }
 
 // Queries are constrained exactly as the Firestore rules require (owner/requester/assignee), so a user can never ask for more.
-export const patientsQuery = (uid, role) => role === 'admin' ? col('patients').limit(500) : col('patients').where('ownerUserId', '==', uid).limit(500);
+export const patientsQuery = (uid, role) => role === 'admin' ? col('patients').limit(500) : col('patients').where('ownerUserId', '==', uid).limit(1);
 export const cardsQuery = (uid, role, patientId) => { let q = col('cardRegistrations'); if (role !== 'admin') q = q.where('ownerUserId', '==', uid); return q.where('patientId', '==', patientId).limit(50); };
 export const devicesQuery = (uid, role) => role === 'admin' ? col('devices').limit(50) : col('devices').where('assignedUserIds', 'array-contains', uid);
 export const serviceRequestsQuery = (uid, role, patientId) => {

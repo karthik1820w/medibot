@@ -41,7 +41,7 @@ export default function App() {
   return <FeedbackProvider mode={T}>{body}</FeedbackProvider>;
 }
 
-const TITLES = { patients: null, patient: 'Patient', patientEdit: 'Edit patient', register: 'Register patient', scan: 'Scan card', requests: 'Service requests', approvals: 'Approvals', users: 'Users', devices: 'Devices', alerts: 'Security alerts', audit: 'Audit log' };
+const TITLES = { patients: null, patient: 'My profile', patientEdit: 'Edit my profile', register: 'Register patient', scan: 'Scan card', requests: 'Service requests', approvals: 'Approvals', users: 'Users', devices: 'Devices', alerts: 'Security alerts', audit: 'Audit log' };
 
 function Signed({ me, T }) {
   const admin = me.role === 'admin'; const { askPassword } = useFeedback();
@@ -72,7 +72,7 @@ function Signed({ me, T }) {
     return () => { clearInterval(t); s.remove(); };
   }, []);
 
-  const p = route.params; const k = admin || ['patients', 'patient', 'register', 'scan', 'requests', 'devices'].includes(route.key) ? route.key : 'patients';
+  const p = route.params; const k = admin || ['patients', 'patient', 'patientEdit', 'scan', 'requests', 'devices'].includes(route.key) ? route.key : 'patients';
   const screens = {
     patients: <PatientsScreen me={me} T={T} go={go} />, patient: <PatientDetail me={me} T={T} go={go} id={p.id} />,
     register: <PatientForm me={me} T={T} go={go} />, patientEdit: <PatientForm me={me} T={T} go={go} id={p.id} />,
@@ -81,7 +81,7 @@ function Signed({ me, T }) {
     approvals: <Approvals me={me} T={T} go={go} />, users: <Users me={me} T={T} />, alerts: <Alerts />, audit: <Audit />,
   };
   const items = NAV[me.role]; const label = (key) => items.find((i) => i.key === key)?.label;
-  const active = { patient: 'patients', patientEdit: 'patients', register: admin ? 'patients' : 'register' }[k] ?? k;
+  const active = { patient: 'patients', patientEdit: 'patients', register: 'patients' }[k] ?? k;
   const pending = a.docs.length + r.docs.length;
   return (
     <View style={{ flex: 1 }} onStartShouldSetResponderCapture={() => { idle.current = Date.now(); return false; }}>

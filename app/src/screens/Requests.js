@@ -23,7 +23,7 @@ export function RequestsScreen({ me, T, go, patientId: initial }) {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 18, alignItems: 'flex-start' }}>
         <Card style={{ flexGrow: 1, flexBasis: 340, maxWidth: 560 }}>
           <Txt v="h2" style={{ marginBottom: 12 }}>New request</Txt>
-          {patients.length === 0 ? <Empty title="Register a patient first" action={<Button label="Register patient" mode={T} onPress={() => go('register')} />} /> : (<>
+          {patients.length === 0 ? <Empty title={me.role === 'admin' ? 'Register a patient first' : 'Set up your profile first'} action={<Button label={me.role === 'admin' ? 'Register patient' : 'Set up my profile'} mode={T} onPress={() => go(me.role === 'admin' ? 'register' : 'patientEdit')} />} /> : (<>
             <Txt v="label">Patient</Txt>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>{patients.map((p) => <Chip key={p.id} mode={T} label={p.name} selected={pid === p.id} onPress={() => setPid(p.id)} />)}</View>
             <Txt v="label">Type of service</Txt>
