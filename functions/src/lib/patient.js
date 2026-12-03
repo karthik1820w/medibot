@@ -25,12 +25,20 @@ const toStoredFields = (d) => ({ name: d.name, nameLower: d.name.toLowerCase(), 
 const snapshotRevision = (tx, ref, prev, actorUid) =>
   tx.create(ref.collection('revisions').doc(`v${prev.version}`), { ...prev, replacedBy: actorUid, replacedAt: FieldValue.serverTimestamp() });
 
-async function createPatient(db, { actorUid, ownerUserId, fields, codeGen = makeCode }) {
+async function createPatient(db, { actorUid, ownerUserId, fields, codeGen = makeCode, uniqueOwner = false }) {
   for (let i = 0; i < 6; i++) {
     const code = codeGen(); const codeRef = db.doc(`patientCodes/${code}`); const ref = db.collection('patients').doc();
+    const profileRef = db.doc(`patientProfiles/${ownerUserId}`);
     const taken = await db.runTransaction(async (tx) => {
+      if (uniqueOwner) {
+        const [profile, existing] = await Promise.all([
+          tx.get(profileRef), tx.get(db.collection('patients').where('ownerUserId', '==', ownerUserId).limit(1)),
+        ]);
+        if (profile.exists || !existing.empty) throw new HttpsError('already-exists', 'A profile already exists for this account.');
+      }
       if ((await tx.get(codeRef)).exists) return true;
       tx.create(codeRef, { patientId: ref.id, createdAt: FieldValue.serverTimestamp() });
+      if (uniqueOwner) tx.create(profileRef, { patientId: ref.id, createdAt: FieldValue.serverTimestamp() });
       tx.create(ref, { ...fields, patientCode: code, ownerUserId, archived: false, version: 1,
         createdBy: actorUid, createdAt: FieldValue.serverTimestamp(), updatedBy: actorUid, updatedAt: FieldValue.serverTimestamp() });
       return false;

@@ -18,11 +18,11 @@ const listen = (col, filters, doc, onRows, onDenied) => {
   fetch('/sub', { method: 'POST', body: JSON.stringify({ sid, id, as, col, filters, doc }) });
   return () => { subsMap.delete(id); fetch('/unsub', { method: 'POST', body: JSON.stringify({ sid, id }) }); };
 };
-const chain = (name, filters = []) => ({
-  where: (f, op, v) => chain(name, [...filters, [f, op, v]]), orderBy: () => chain(name, filters), limit: () => chain(name, filters),
+const chain = (name, filters = [], max = null) => ({
+  where: (f, op, v) => chain(name, [...filters, [f, op, v]], max), orderBy: () => chain(name, filters, max), limit: (n) => chain(name, filters, n),
   doc: (id) => ({ onSnapshot: (a, b, c) => { const ok = typeof a === 'function' ? a : b; const bad = typeof a === 'function' ? b : c;
     return listen(name, [], id, (rows, fc) => ok(rows[0] ? { exists: true, id, data: () => conv(strip(rows[0])), metadata: { fromCache: fc } } : { exists: false, metadata: { fromCache: fc } }), bad); } }),
-  onSnapshot: (a, b, c) => { const ok = typeof a === 'function' ? a : b; const bad = typeof a === 'function' ? b : c; return listen(name, filters, null, (rows, fc) => ok(snap(rows, fc)), bad); },
+  onSnapshot: (a, b, c) => { const ok = typeof a === 'function' ? a : b; const bad = typeof a === 'function' ? b : c; return listen(name, filters, null, (rows, fc) => ok(snap(max == null ? rows : rows.slice(0, max), fc)), bad); },
 });
 const post = async (path, body) => { const r = await fetch(path, { method: 'POST', body: JSON.stringify(body) }); return { ok: r.ok, status: r.status, json: await r.json().catch(() => ({})) }; };
 const userObj = async () => { const w = await (await fetch(`/whoami?as=${as}`)).json(); return { uid: as, email: w.email, emailVerified: !unverified, sendEmailVerification: async () => {} }; };

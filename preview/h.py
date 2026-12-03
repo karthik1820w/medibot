@@ -24,9 +24,15 @@ def nav(pg, label):
         pg.get_by_role('button', name='Open navigation menu').click(); pg.wait_for_timeout(350)
     item.first.click(); pg.wait_for_timeout(400)
 def register(pg, name, cond='', meds=(), notes='', admin=False, owner=None):
-    """Registers a patient by typing into the real form. meds = [(name, dosage, frequency, instructions), ...]"""
+    """Creates or edits a profile by typing into the real form. meds = [(name, dosage, frequency, instructions), ...]"""
     if admin: nav(pg, 'Patients'); pg.get_by_role('button', name='Add patient', exact=True).click()
-    else: nav(pg, 'Register patient')
+    else:
+        nav(pg, 'My profile')
+        setup = pg.get_by_role('button', name='Set up my profile', exact=True)
+        if setup.count() and setup.is_visible(): setup.click()
+        else:
+            pg.get_by_role('button', name=re.compile(r'^Open patient ')).click()
+            pg.get_by_role('button', name='Edit my profile', exact=True).click()
     pg.get_by_label('Full name', exact=True).fill(name)
     if cond: pg.get_by_label('Medical condition', exact=True).fill(cond)
     for i, m in enumerate(meds, 1):
@@ -34,7 +40,7 @@ def register(pg, name, cond='', meds=(), notes='', admin=False, owner=None):
         for lab, v in zip(['name', 'dosage', 'frequency', 'instructions'], m): pg.get_by_label(f'Medicine {i} {lab}', exact=True).fill(v)
     if notes: pg.get_by_label('Notes', exact=True).fill(notes)
     if owner: pg.get_by_role('radio', name=owner).click()
-    pg.get_by_role('button', name='Save patient').click()
+    pg.get_by_role('button', name='Save patient' if admin else re.compile(r'^(Create profile|Save profile)$')).click()
     pg.get_by_text(re.compile(r'^Patient ID MB-')).first.wait_for(timeout=5000)
 def runner():
     fails = []

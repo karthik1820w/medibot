@@ -137,3 +137,21 @@ test('patient ID collision is retried; update keeps the previous version as hist
   const rev = await db.doc(`patients/${out.id}/revisions/v1`).get(); assert.strictEqual(rev.data().name, 'T');
   await assert.rejects(P.updatePatient(db, { patientId: out.id, expectedVersion: 1, actorUid: 'root', fields: {} }), (e) => e.code === 'aborted');
 });
+test('an account can own only one patient profile, including concurrent creation attempts', async () => {
+  const fields = { name: 'Alice', nameLower: 'alice', condition: '', medications: [], notes: '' };
+  const attempts = await Promise.allSettled([
+    P.createPatient(db, { actorUid: 'alice', ownerUserId: 'alice', fields, uniqueOwner: true }),
+    P.createPatient(db, { actorUid: 'alice', ownerUserId: 'alice', fields, uniqueOwner: true }),
+  ]);
+  assert.strictEqual(attempts.filter((x) => x.status === 'fulfilled').length, 1);
+  const failed = attempts.find((x) => x.status === 'rejected'); assert.strictEqual(failed.reason.code, 'already-exists');
+  const first = attempts.find((x) => x.status === 'fulfilled').value;
+  const profile = await db.doc('patientProfiles/alice').get();
+  assert.strictEqual(profile.data().patientId, first.id);
+  const owned = await db.collection('patients').where('ownerUserId', '==', 'alice').get();
+  assert.strictEqual(owned.size, 1);
+});
+test('profile creation detects existing patient records without a profile pointer', async () => {
+  await db.doc('patients/legacy').set({ ownerUserId: 'alice', name: 'Legacy' });
+  await assert.rejects(P.createPatient(db, { actorUid: 'alice', ownerUserId: 'alice', fields: { name: 'Alice', nameLower: 'alice', condition: '', medications: [], notes: '' }, uniqueOwner: true }), (e) => e.code === 'already-exists');
+});

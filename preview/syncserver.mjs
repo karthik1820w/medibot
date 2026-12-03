@@ -1,5 +1,5 @@
 // Test stand-in for "Firestore + Cloud Functions". It starts EMPTY (no patients, devices or cards). Only three sign-in identities exist
-// so the harness can log in. It mirrors the real backend's rules: role checks, admin-only edits, versioned writes, saved history,
+// so the harness can log in. It mirrors the real backend's rules: role checks, owner-scoped profile edits, versioned writes, saved history,
 // approval flows, recent-sign-in for sensitive actions, and rule-style query scoping (a user's query must be constrained to their own data).
 // It exercises the app's real screens and listeners across several clients. It does not test Firebase itself.
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto'; import { fileURLToPath } from 'node:url';
@@ -58,11 +58,12 @@ const H = {
     if (!d.patientId) {
       let owner = as;
       if (d.ownerUserId && d.ownerUserId !== as) { if (u.role !== 'admin') throw err('permission-denied'); const o = S.users[d.ownerUserId]; if (!o || o.status !== 'active') throw err('failed-precondition'); owner = d.ownerUserId; }
+      if ((u.role === 'user' || owner !== as) && Object.values(S.patients).some((p) => p.ownerUserId === owner)) throw err('already-exists', 'A profile already exists for this account.');
       const code = newCode(); const id = nid('p'); S.patientCodes[code] = { patientId: id };
       S.patients[id] = { ...f, patientCode: code, ownerUserId: owner, archived: false, version: 1, createdBy: as, createdAt: Date.now(), updatedBy: as, updatedAt: Date.now() };
       aud('patient_created', as, 'patient', id); return { patientId: id, patientCode: code, version: 1 };
     }
-    if (u.role !== 'admin') throw err('permission-denied'); const p = S.patients[d.patientId]; if (!p) throw err('not-found');
+    const p = S.patients[d.patientId]; if (!p || (u.role !== 'admin' && p.ownerUserId !== as)) throw err('not-found');
     if (p.version !== d.expectedVersion) throw err('aborted'); snapshot(d.patientId, as);
     Object.assign(p, f, { version: p.version + 1, updatedBy: as, updatedAt: Date.now() }); aud('patient_updated', as, 'patient', d.patientId); return { patientId: d.patientId, version: p.version };
   },

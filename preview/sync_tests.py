@@ -12,12 +12,12 @@ with Server():
     code = {}
 
     def s1():
-        nav(A, 'Patients'); nav(U1, 'Register patient'); register(U1, 'Test Patient A', 'Test condition A', MEDS, 'Test notes A')
+        nav(A, 'Patients'); nav(U1, 'My profile'); register(U1, 'Test Patient A', 'Test condition A', MEDS, 'Test notes A')
         expect(A.get_by_role('button', name='Open patient Test Patient A')).to_be_visible(timeout=T)                 # appears on admin screen live
         expect(A.get_by_text('Test condition A').first).to_be_visible(timeout=T); expect(A.get_by_text('Owner: user1@test.local')).to_be_visible(timeout=T)
-        nav(U2, 'My patients'); assert U2.get_by_text('Test Patient A').count() == 0
+        nav(U2, 'My profile'); expect(U2.get_by_text('Set up your profile')).to_be_visible(timeout=T); assert U2.get_by_text('Test Patient A').count() == 0
         code['a'] = next(x['patientCode'] for x in state()['patients'].values())
-    step('User registers a patient -> Admin sees name, condition and medicine instantly; other user sees nothing', s1)
+    step('User creates a profile -> Admin sees it instantly; another account sees nothing', s1)
 
     def s2():
         nav(A, 'Devices'); A.get_by_label('Reader name', exact=True).fill('Test reader'); A.get_by_role('button', name='Create pairing code').click()
@@ -39,7 +39,7 @@ with Server():
         nav(A, 'Approvals'); assert A.get_by_text('Nothing waiting').count() == 2
         U1.get_by_role('button', name='Confirm and save').click(); expect(U1.get_by_text('Card saved. It will work once an admin approves it.')).to_be_visible(timeout=T)
         nav(A, 'Patients'); A.get_by_role('menuitem', name=re.compile('^Approvals 1 waiting')).wait_for(timeout=T)   # live badge in the admin sidebar
-        nav(U1, 'My patients'); U1.get_by_role('button', name='Open patient Test Patient A').click(); expect(U1.get_by_text('pending', exact=True)).to_be_visible(timeout=T)
+        nav(U1, 'My profile'); U1.get_by_role('button', name='Open patient Test Patient A').click(); expect(U1.get_by_text('pending', exact=True)).to_be_visible(timeout=T)
         nav(A, 'Approvals'); expect(A.get_by_text('Test Patient A (' + code['a'] + ')')).to_be_visible(timeout=T)
         A.get_by_role('button', name='Approve card …2B1C').click()
         expect(U1.get_by_text('active', exact=True)).to_be_visible(timeout=T)                                        # user's screen flips live
@@ -66,11 +66,12 @@ with Server():
     step('Reader goes silent -> both interfaces show offline, scanning is blocked, recovery is live', s5)
 
     def s6():
-        nav(U1, 'My patients'); expect(U1.get_by_text('Live', exact=True)).to_be_visible(timeout=T)
+        nav(U1, 'My profile'); expect(U1.get_by_text('Live', exact=True)).to_be_visible(timeout=T)
         U1.context.set_offline(True); post('/sim/drop', {'as': 'user1'}); expect(U1.get_by_text('Offline', exact=True)).to_be_visible(timeout=5000)
-        register(A, 'Test Missed Patient', admin=True, owner='user1@test.local')                                       # admin registers for the offline user
-        U1.wait_for_timeout(600); assert U1.get_by_text('Test Missed Patient').count() == 0
-        U1.context.set_offline(False); expect(U1.get_by_text('Live', exact=True)).to_be_visible(timeout=12000); expect(U1.get_by_role('button', name='Open patient Test Missed Patient')).to_be_visible(timeout=12000)
+        nav(A, 'Patients'); A.get_by_role('button', name='Open patient Test Patient A').click(); A.get_by_role('button', name='Edit', exact=True).click()
+        A.get_by_label('Medical condition', exact=True).fill('Offline update'); A.get_by_role('button', name='Save changes').click()  # admin updates the existing profile
+        U1.wait_for_timeout(600); assert U1.get_by_text('Offline update').count() == 0
+        U1.context.set_offline(False); expect(U1.get_by_text('Live', exact=True)).to_be_visible(timeout=12000); expect(U1.get_by_text('Offline update').first).to_be_visible(timeout=12000)
     step('Connection lost -> Offline badge -> after reconnect the missed update appears', s6)
 
     def s7():
@@ -95,12 +96,13 @@ with Server():
         expect(N.get_by_role('heading', name='Waiting for approval')).to_be_visible(timeout=T)
         nav(A, 'Users'); expect(A.get_by_text('newcomer@test.local')).to_be_visible(timeout=T)                          # new account appears live for the admin
         A.get_by_role('button', name='Approve newcomer@test.local as user').click(); N.get_by_role('button', name='Check again').click()
-        expect(N.get_by_role('heading', name='My patients')).to_be_visible(timeout=T); expect(N.get_by_text('No patients yet')).to_be_visible(timeout=T)
+        expect(N.get_by_role('heading', name='My profile')).to_be_visible(timeout=T); expect(N.get_by_text('Set up your profile')).to_be_visible(timeout=T)
     step('New account waits for approval -> appears live for Admin -> works after approval', s9)
 
     def s10():
         for name, pg in [('user2', U2), ('admin', A)]: assert pg.evaluate('window.__denied') == [], (name, pg.evaluate('window.__denied'))
-        st = state(); assert len(st['patients']) == 2 and all(x['archived'] is False for x in st['patients'].values())
+        st = state(); assert len(st['patients']) == 1 and all(x['archived'] is False for x in st['patients'].values())
+        assert rpc('user1', 'savePatient', {'name': 'Another profile'})['code'] == 'already-exists'
         assert not any(k in ('user2',) for k in [x['ownerUserId'] for x in st['patients'].values()])
     step('No client ever asked for data it is not allowed to read; no records were lost', s10)
     b.close()

@@ -108,10 +108,6 @@ exports.savePatient = onCall(OPTS, async (req) => {
   const d = parse(savePatientSchema, req.data);
   const fields = P.toStoredFields(d);
   if (!d.patientId) {
-    if (me.role !== 'admin') {
-      const existing = await db.collection('patients').where('ownerUserId', '==', me.uid).limit(1).get();
-      if (!existing.empty) throw new HttpsError('already-exists', 'A profile already exists for this account.');
-    }
     let owner = me.uid;
     if (d.ownerUserId && d.ownerUserId !== me.uid) {
       if (me.role !== 'admin') throw new HttpsError('permission-denied', 'Not allowed.');
@@ -119,7 +115,7 @@ exports.savePatient = onCall(OPTS, async (req) => {
       if (!o.exists || o.data().status !== 'active') throw new HttpsError('failed-precondition', 'Target user is not active.');
       owner = d.ownerUserId;
     }
-    const out = await P.createPatient(db, { actorUid: me.uid, ownerUserId: owner, fields });
+    const out = await P.createPatient(db, { actorUid: me.uid, ownerUserId: owner, fields, uniqueOwner: me.role === 'user' || owner !== me.uid });
     await audit(db, { type: 'patient_created', actorUid: me.uid, actorRole: me.role, targetType: 'patient', targetId: out.id });
     return { patientId: out.id, patientCode: out.code, version: 1 };
   }
