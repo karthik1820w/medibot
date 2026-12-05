@@ -1,0 +1,1 @@
+export default { addEventListener: (cb) => { const f = () => cb({ isConnected: navigator.onLine }); window.addEventListener('online', f); window.addEventListener('offline', f); f(); return () => { window.removeEventListener('online', f); window.removeEventListener('offline', f); }; } };

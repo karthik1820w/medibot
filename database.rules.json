@@ -1,0 +1,229 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "adminUids": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('adminUids').child(auth.uid).val() === true",
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.uid === $uid || root.child('adminUids').child(auth.uid).val() === true)",
+        ".write": false,
+        ".validate": "newData.isBoolean() && newData.val() === true"
+      }
+    },
+    "users": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true && (auth.uid === $uid || (root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true))",
+        ".write": "auth != null && auth.token.email_verified === true && (root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true || (auth.uid === $uid && !data.exists() && newData.child('status').val() === 'active' && newData.child('role').val() === 'user' && newData.child('email').val() === auth.token.email))",
+        ".validate": "newData.hasChildren(['email', 'status', 'role', 'createdAt']) && newData.child('email').isString() && newData.child('status').isString() && (newData.child('status').val() === 'active' || newData.child('status').val() === 'suspended') && newData.child('role').isString() && (newData.child('role').val() === 'user' || newData.child('role').val() === 'admin') && newData.child('createdAt').isNumber()",
+        "email": { ".validate": "newData.isString() && newData.val().length <= 254" },
+        "status": {
+          ".write": "auth != null && auth.token.email_verified === true && (root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true || (auth.uid === $uid && !data.exists() && newData.val() === 'active'))",
+          ".validate": "newData.isString() && (newData.val() === 'active' || newData.val() === 'suspended')"
+        },
+        "role": {
+          ".write": "auth != null && auth.token.email_verified === true && (root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true || (auth.uid === $uid && !data.exists() && newData.val() === 'user'))",
+          ".validate": "newData.isString() && (newData.val() === 'user' || newData.val() === 'admin')"
+        },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "$other": { ".validate": false }
+      }
+    },
+    "patients": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+      "$patientId": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (root.child('adminUids').child(auth.uid).val() === true || $patientId === auth.uid || data.child('ownerUserId').val() === auth.uid)",
+        ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (root.child('adminUids').child(auth.uid).val() === true || (auth.uid === $patientId && newData.child('ownerUserId').val() === auth.uid))",
+        ".validate": "newData.hasChildren(['name', 'condition', 'notes', 'createdAt', 'updatedAt', 'ownerUserId', 'patientCode', 'version', 'archived']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 80 && newData.child('condition').isString() && newData.child('condition').val().length <= 300 && newData.child('notes').isString() && newData.child('notes').val().length <= 500 && newData.child('createdAt').isNumber() && newData.child('updatedAt').isNumber() && newData.child('ownerUserId').isString() && newData.child('patientCode').isString() && newData.child('version').isNumber() && newData.child('archived').isBoolean()",
+        "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80" },
+        "condition": { ".validate": "newData.isString() && newData.val().length <= 300" },
+        "notes": { ".validate": "newData.isString() && newData.val().length <= 500" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "updatedAt": { ".validate": "newData.isNumber()" },
+        "ownerUserId": { ".validate": "newData.isString()" },
+        "patientCode": { ".validate": "newData.isString()" },
+        "version": { ".validate": "newData.isNumber() && newData.val() >= 1" },
+        "archived": { ".validate": "newData.isBoolean()" },
+        "$other": {
+          ".validate": "$other === 'name' || $other === 'condition' || $other === 'notes' || $other === 'createdAt' || $other === 'updatedAt' || $other === 'ownerUserId' || $other === 'patientCode' || $other === 'version' || $other === 'archived' || $other === 'medications'"
+        },
+        "medications": {
+          "$medicationId": {
+            ".validate": "($medicationId === '0' || $medicationId === '1' || $medicationId === '2' || $medicationId === '3' || $medicationId === '4' || $medicationId === '5' || $medicationId === '6' || $medicationId === '7' || $medicationId === '8' || $medicationId === '9' || $medicationId === '10' || $medicationId === '11' || $medicationId === '12' || $medicationId === '13' || $medicationId === '14' || $medicationId === '15' || $medicationId === '16' || $medicationId === '17' || $medicationId === '18' || $medicationId === '19') && newData.hasChildren(['name', 'dosage', 'frequency', 'instructions', 'schedule', 'startDate', 'scheduledTime']) && newData.child('schedule').isString() && (newData.child('schedule').val() === 'Daily' || newData.child('schedule').val() === 'Monthly' || newData.child('schedule').val() === 'Yearly') && newData.child('frequency').isNumber() && newData.child('frequency').val() >= 1 && newData.child('frequency').val() <= 5 && newData.child('frequency').val() % 1 === 0 && newData.child('startDate').isString() && newData.child('startDate').val().matches(/^(19|20)[0-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/) && newData.child('scheduledTime').isString() && newData.child('scheduledTime').val().matches(/^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$/)",
+            "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80" },
+            "dosage": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "schedule": { ".validate": "newData.isString() && (newData.val() === 'Daily' || newData.val() === 'Monthly' || newData.val() === 'Yearly')" },
+            "frequency": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 5 && newData.val() % 1 === 0" },
+            "startDate": { ".validate": "newData.isString() && newData.val().matches(/^(19|20)[0-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/)" },
+            "instructions": { ".validate": "newData.isString() && newData.val().length <= 200" },
+            "scheduledTime": { ".validate": "newData.isString() && newData.val().matches(/^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$/)" },
+            "$other": { ".validate": "$other === 'name' || $other === 'dosage' || $other === 'schedule' || $other === 'frequency' || $other === 'startDate' || $other === 'instructions' || $other === 'scheduledTime'" }
+          }
+        }
+      }
+    },
+    "userPatients": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (auth.uid === $uid || root.child('adminUids').child(auth.uid).val() === true)",
+        "$patientId": {
+          ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (auth.uid === $uid || root.child('adminUids').child(auth.uid).val() === true)",
+          ".validate": "newData.child('ownerUserId').val() === $uid"
+        }
+      }
+    },
+    "cardIndex": {
+      "$cardUid": {
+        ".read": "auth != null && auth.token.email_verified === true",
+        ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true && (!data.exists() || !newData.exists())",
+        ".validate": "newData.isBoolean() && newData.val() === true"
+      }
+    },
+    "patientCardIndex": {
+      "$patientId": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+        ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true && (!data.exists() || !newData.exists())",
+        ".validate": "newData.isString() && newData.val().matches(/^[0-9A-F]{8,40}$/)"
+      }
+    },
+    "cards": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+      "$cardUid": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (root.child('adminUids').child(auth.uid).val() === true || data.child('ownerUserId').val() === auth.uid)",
+        ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+        ".validate": "newData.hasChildren(['uid', 'patientId', 'ownerUserId', 'status', 'createdAt', 'updatedAt', 'version']) && newData.child('uid').val() === $cardUid"
+      }
+    },
+    "patientCards": {
+      "$patientId": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (root.child('adminUids').child(auth.uid).val() === true || root.child('patients').child($patientId).child('ownerUserId').val() === auth.uid)",
+        "$cardUid": {
+          ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+          ".validate": "!newData.exists() || (newData.child('uid').val() === $cardUid && newData.child('patientId').val() === $patientId && newData.child('ownerUserId').val() === root.child('patients').child($patientId).child('ownerUserId').val())"
+        }
+      }
+    },
+    "userCards": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (auth.uid === $uid || root.child('adminUids').child(auth.uid).val() === true)",
+        "$cardUid": {
+          ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+          ".validate": "!newData.exists() || (newData.child('uid').val() === $cardUid && newData.child('ownerUserId').val() === $uid)"
+        }
+      }
+    },
+    "devices": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+      "$deviceUid": {
+        ".read": "auth != null && ((auth.token.firebase.sign_in_provider === 'anonymous' && auth.uid === $deviceUid && data.child('status').val() === 'active') || (auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true))",
+        ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+        "lastSeenAt": {
+          ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+          ".write": "auth != null && auth.uid === $deviceUid && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+          ".validate": "newData.isNumber()"
+        },
+        "rssi": {
+          ".write": "auth != null && auth.uid === $deviceUid && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+          ".validate": "newData.isNumber()"
+        },
+        "firmware": {
+          ".write": "auth != null && auth.uid === $deviceUid && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+          ".validate": "newData.isString() && newData.val().length <= 20"
+        }
+      }
+    },
+    "readerDirectory": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active'",
+      ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+      "$deviceUid": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active'",
+        ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+        "lastSeenAt": {
+          ".write": "auth != null && auth.uid === $deviceUid && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+          ".validate": "newData.isNumber()"
+        },
+        "rssi": {
+          ".write": "auth != null && auth.uid === $deviceUid && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+          ".validate": "newData.isNumber()"
+        },
+        "firmware": {
+          ".write": "auth != null && auth.uid === $deviceUid && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+          ".validate": "newData.isString() && newData.val().length <= 20"
+        }
+      }
+    },
+    "userDevices": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (auth.uid === $uid || root.child('adminUids').child(auth.uid).val() === true)",
+        "$deviceUid": {
+          ".write": "auth != null && (auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true || auth.token.firebase.sign_in_provider === 'anonymous' && auth.uid === $deviceUid && root.child('devices').child($deviceUid).child('status').val() === 'active' && root.child('devices').child($deviceUid).child('assignedUserIds').child($uid).val() === true)"
+        }
+      }
+    },
+    "deviceCommands": {
+      "$deviceUid": {
+        ".read": "auth != null && auth.uid === $deviceUid && auth.token.firebase.sign_in_provider === 'anonymous' && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+        "current": {
+          ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && newData.child('sessionId').isString() && root.child('scanSessions').child(newData.child('sessionId').val()).child('deviceId').val() === $deviceUid && root.child('scanSessions').child(newData.child('sessionId').val()).child('patientId').val() === newData.child('patientId').val() && root.child('scanSessions').child(newData.child('sessionId').val()).child('status').val() === 'waiting' && root.child('scanSessions').child(newData.child('sessionId').val()).child('expiresAt').val() === newData.child('expiresAt').val() && ((root.child('adminUids').child(auth.uid).val() === true && root.child('scanSessions').child(newData.child('sessionId').val()).child('requestedBy').val() === auth.uid && root.child('scanSessions').child(newData.child('sessionId').val()).child('purpose').val() === 'registration') || (root.child('devices').child($deviceUid).child('status').val() === 'active' && root.child('scanSessions').child(newData.child('sessionId').val()).child('requestedBy').val() === auth.uid && root.child('scanSessions').child(newData.child('sessionId').val()).child('purpose').val() === 'intake' && root.child('scanSessions').child(newData.child('sessionId').val()).child('ownerUserId').val() === auth.uid))",
+          ".validate": "newData.hasChildren(['sessionId', 'patientId', 'expiresAt']) && newData.child('patientId').isString() && newData.child('expiresAt').isNumber()"
+        }
+      }
+    },
+    "scanSessions": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+      "$sessionId": {
+        ".read": "auth != null && ((auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (root.child('adminUids').child(auth.uid).val() === true || data.child('requestedBy').val() === auth.uid)) || (auth.token.firebase.sign_in_provider === 'anonymous' && data.child('deviceId').val() === auth.uid && root.child('devices').child(auth.uid).child('status').val() === 'active'))",
+        ".write": "auth != null && ((auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true && !data.exists() && newData.child('requestedBy').val() === auth.uid && newData.child('purpose').val() === 'registration' && root.child('devices').child(newData.child('deviceId').val()).child('status').val() === 'active') || (auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && !data.exists() && newData.child('requestedBy').val() === auth.uid && newData.child('purpose').val() === 'intake' && newData.child('ownerUserId').val() === auth.uid && root.child('patients').child(newData.child('patientId').val()).child('ownerUserId').val() === auth.uid && root.child('devices').child(newData.child('deviceId').val()).child('status').val() === 'active') || (auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true && data.child('requestedBy').val() === auth.uid && data.child('status').val() === 'uid_received' && (newData.child('status').val() === 'confirmed' || newData.child('status').val() === 'duplicate')) || (auth.token.firebase.sign_in_provider === 'anonymous' && data.child('deviceId').val() === auth.uid && data.child('patientId').val() === newData.child('patientId').val() && data.child('ownerUserId').val() === newData.child('ownerUserId').val() && data.child('requestedBy').val() === newData.child('requestedBy').val() && data.child('purpose').val() === newData.child('purpose').val() && data.child('createdAt').val() === newData.child('createdAt').val() && data.child('expiresAt').val() === newData.child('expiresAt').val() && data.child('status').val() === 'waiting' && newData.child('status').val() === 'uid_received' && newData.child('uid').isString() && newData.child('uid').val().length <= 40 && root.child('devices').child(auth.uid).child('status').val() === 'active'))",
+        ".validate": "newData.hasChildren(['deviceId', 'patientId', 'ownerUserId', 'requestedBy', 'purpose', 'status', 'createdAt', 'expiresAt']) && (newData.child('purpose').val() === 'registration' || newData.child('purpose').val() === 'intake')"
+      }
+    },
+    "medicationIntakes": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+      "$patientId": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (root.child('adminUids').child(auth.uid).val() === true || root.child('patients').child($patientId).child('ownerUserId').val() === auth.uid)",
+        "$intakeId": {
+          ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && !data.exists() && newData.child('requestedBy').val() === auth.uid && newData.child('ownerUserId').val() === auth.uid && newData.child('patientId').val() === $patientId && root.child('patients').child($patientId).child('ownerUserId').val() === auth.uid && root.child('scanSessions').child(newData.child('sessionId').val()).child('requestedBy').val() === auth.uid && root.child('scanSessions').child(newData.child('sessionId').val()).child('patientId').val() === $patientId && root.child('scanSessions').child(newData.child('sessionId').val()).child('purpose').val() === 'intake' && root.child('scanSessions').child(newData.child('sessionId').val()).child('status').val() === 'uid_received' && root.child('scanSessions').child(newData.child('sessionId').val()).child('expiresAt').val() > now && root.child('cards').child(root.child('scanSessions').child(newData.child('sessionId').val()).child('uid').val()).child('status').val() === 'active' && root.child('cards').child(root.child('scanSessions').child(newData.child('sessionId').val()).child('uid').val()).child('patientId').val() === $patientId && root.child('cards').child(root.child('scanSessions').child(newData.child('sessionId').val()).child('uid').val()).child('ownerUserId').val() === auth.uid",
+          ".validate": "newData.hasChildren(['sessionId', 'patientId', 'ownerUserId', 'requestedBy', 'medicationIndex', 'medicationName', 'scheduledTime', 'loggedAt']) && newData.child('sessionId').isString() && newData.child('patientId').isString() && newData.child('ownerUserId').isString() && newData.child('requestedBy').isString() && newData.child('medicationIndex').isString() && newData.child('medicationIndex').val().matches(/^(0|[1-9]|1[0-9])$/) && newData.child('medicationName').isString() && newData.child('scheduledTime').isString() && newData.child('scheduledTime').val().matches(/^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$/) && newData.child('medicationName').val() === root.child('patients').child($patientId).child('medications').child(newData.child('medicationIndex').val()).child('name').val() && newData.child('scheduledTime').val() === root.child('patients').child($patientId).child('medications').child(newData.child('medicationIndex').val()).child('scheduledTime').val() && newData.child('loggedAt').isNumber()",
+          "sessionId": { ".validate": "newData.isString()" },
+          "patientId": { ".validate": "newData.isString()" },
+          "ownerUserId": { ".validate": "newData.isString()" },
+          "requestedBy": { ".validate": "newData.isString()" },
+          "medicationIndex": { ".validate": "newData.isString()" },
+          "medicationName": { ".validate": "newData.isString()" },
+          "scheduledTime": { ".validate": "newData.isString()" },
+          "loggedAt": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+    "deviceScans": {
+      "$deviceUid": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+        ".write": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && auth.uid === $deviceUid && root.child('devices').child($deviceUid).child('status').val() === 'active'",
+        "$eventId": {
+          ".validate": "newData.hasChildren(['uid', 'scannedAt'])",
+          "uid": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40" },
+          "scannedAt": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+    "serviceRequests": {
+      ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && root.child('adminUids').child(auth.uid).val() === true",
+      ".indexOn": ["status"],
+      "$requestId": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (root.child('adminUids').child(auth.uid).val() === true || data.child('ownerUserId').val() === auth.uid)",
+        ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && ((root.child('adminUids').child(auth.uid).val() === true) || (!data.exists() && newData.child('requestedBy').val() === auth.uid && newData.child('ownerUserId').val() === auth.uid && root.child('patients').child(newData.child('patientId').val()).child('ownerUserId').val() === auth.uid))",
+        ".validate": "newData.hasChildren(['patientId', 'ownerUserId', 'requestedBy', 'category', 'message', 'status', 'createdAt']) && newData.child('category').isString() && (newData.child('category').val() === 'medication_refill' || newData.child('category').val() === 'prescription_change' || newData.child('category').val() === 'device_support' || newData.child('category').val() === 'other') && newData.child('message').isString() && newData.child('message').val().length > 0 && newData.child('message').val().length <= 500 && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'approved' || newData.child('status').val() === 'rejected')"
+      }
+    },
+    "userRequests": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (auth.uid === $uid || root.child('adminUids').child(auth.uid).val() === true)",
+        "$requestId": { ".write": "auth != null && auth.token.email_verified === true && root.child('users').child(auth.uid).child('status').val() === 'active' && (auth.uid === $uid || root.child('adminUids').child(auth.uid).val() === true)" }
+      }
+    },
+    "approvals": { ".read": "auth != null && auth.token.email_verified === true && root.child('adminUids').child(auth.uid).val() === true" },
+    "securityAlerts": { ".read": "auth != null && auth.token.email_verified === true && root.child('adminUids').child(auth.uid).val() === true" },
+    "auditLogs": { ".read": "auth != null && auth.token.email_verified === true && root.child('adminUids').child(auth.uid).val() === true" }
+  }
+}
