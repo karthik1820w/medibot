@@ -15,7 +15,6 @@ local.properties
 *.iml
 .idea/
 *.keystore
-!app/android/app/debug.keystore
 
 **/.gradle-cache/
 **/__pycache__/
