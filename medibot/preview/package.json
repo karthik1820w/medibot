@@ -1,0 +1,2 @@
+{ "name": "meditbot-preview", "private": true, "scripts": { "build": "node build.mjs", "shots": "npm run build && python3 shoot.py", "uitest": "npm run build && python3 ui_tests.py" },
+  "dependencies": { "react": "18.3.1", "react-dom": "18.3.1", "react-native-web": "0.19.13" }, "devDependencies": { "esbuild": "0.24.2" } }
