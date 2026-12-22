@@ -1,0 +1,6 @@
+#!/bin/sh
+# Install: git config core.hooksPath .githooks && mv .githooks-pre-commit .githooks/pre-commit
+if git diff --cached --name-only | grep -Ei '(\.env|service-?account|secrets\.h|\.pem$|google-services\.json|GoogleService-Info\.plist)'; then
+  echo "Blocked: sensitive file staged"; exit 1; fi
+if git diff --cached -U0 | grep -E '(private_key|BEGIN (RSA )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}.*secret)'; then
+  echo "Blocked: possible secret in diff"; exit 1; fi

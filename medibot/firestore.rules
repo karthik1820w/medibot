@@ -1,0 +1,60 @@
+rules_version = '2';
+// DENY BY DEFAULT. Clients may only READ (scoped by role). Every write goes through
+// Cloud Functions (Admin SDK bypasses rules), where schema, ownership, role and
+// versioning are validated. Roles come from custom claims set only by backend code.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn()  { return request.auth != null && request.auth.token.email_verified == true; }
+    function role()      { return request.auth.token.get('role', 'none'); }
+    function mfa()       { return request.auth.token.firebase.get('sign_in_second_factor', null) != null; }
+    // Admin requires verified email + admin claim + MFA on this session.
+    // Live account check: a suspended/deleted user loses access on the very next request,
+    // even while their old ID token is still valid (costs one doc read per request).
+    // Live check: the account must be active AND its stored role must equal the token's role. A suspended or demoted
+    // user loses access on the very next request even while the old ID token is still valid (one doc read per request).
+    function liveRole(r) { return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                              && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+                              && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == r; }
+    function isAdmin()   { return signedIn() && role() == 'admin' && mfa() && liveRole('admin'); }
+    function isUser()    { return signedIn() && role() == 'user' && liveRole('user'); }
+    function isActive()  { return isAdmin() || isUser(); }
+    function uid()       { return request.auth.uid; }
+
+    match /users/{userId} {
+      allow read: if isAdmin() || (isActive() && uid() == userId);
+      allow write: if false;
+    }
+    match /patients/{id} {
+      allow read: if isAdmin() || (isUser() && resource.data.ownerUserId == uid());
+      allow write: if false;
+      match /revisions/{v} { allow read: if isAdmin(); allow write: if false; }   // append-only history, admin only
+    }
+    match /serviceRequests/{id} {
+      allow read: if isAdmin() || (isUser() && resource.data.requestedBy == uid());
+      allow write: if false;
+    }
+    match /cardRegistrations/{normalizedUid} {
+      allow read: if isAdmin() || (isUser() && resource.data.ownerUserId == uid());
+      allow write: if false;
+    }
+    match /scanSessions/{id} {
+      allow read: if isAdmin() || (isUser() && resource.data.ownerUserId == uid());
+      allow write: if false;
+    }
+    match /approvalRequests/{id} {
+      allow read: if isAdmin() || (isUser() && resource.data.requestedBy == uid());
+      allow write: if false;
+    }
+    // Device docs never contain secrets (keys are derived server-side).
+    match /devices/{id} {
+      allow read: if isAdmin() || (isUser() && uid() in resource.data.assignedUserIds);
+      allow write: if false;
+    }
+    match /auditLogs/{id}      { allow read: if isAdmin(); allow write: if false; }
+    match /securityAlerts/{id} { allow read: if isAdmin(); allow write: if false; }
+    match /config/{id}         { allow read: if isAdmin(); allow write: if false; }
+    // pairingCodes, deviceNonces, rateLimits, deviceStatusPrivate: no client access.
+    match /{document=**} { allow read, write: if false; }
+  }
+}
